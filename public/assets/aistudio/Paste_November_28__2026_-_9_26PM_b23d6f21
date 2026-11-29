@@ -1,0 +1,1960 @@
+Procedural Web Game Map Editor
+28,692 tokens
+
+Model 8:42 AM
+ThinkingThoughts
+Expand to view model thoughts
+
+Architecture: Kolmogorov Co-op Stack (1–8 Players)
+To sync a full 3D sculpted terrain, editable road spline, and subterranean tunnel portals (KHR3 / KHR3-C12) across 1–8 players over WebSockets without pushing megabytes of mesh data, the world state is represented strictly by its Kolmogorov generating program:
+W
+=
+(
+Seed
+35
+8
+,
+Topology
+∈
+{
+RING
+,
+LINE
+,
+FLAT
+}
+,
+O
+=
+[
+o
+p
+1
+,
+o
+p
+2
+,
+…
+,
+o
+p
+n
+]
+)
+W=(Seed 
+35 
+8
+ 
+​
+ ,Topology∈{RING,LINE,FLAT},O=[op 
+1
+​
+ ,op 
+2
+​
+ ,…,op 
+n
+​
+ ])
+Deterministic Base Terrain (kolmogorov.ts): An 8-character Base35 seed (1-9A-Z, auto-mapping 0 → O) hashes via FNV-1a into Mulberry32.
+Rust-Style Island (RING): Domain-warped fBm + ridged multifractal peaks (alpine spine) + terrace strata + radial coastline falloff into a shallow seabed. A 12-node closed centripetal CatmullRomCurve3 ring road is placed at ~58% island radius, elevation-smoothed via a circular Gaussian pass (eliminating roller-coaster spikes), and cut-and-filled directly into the heightfield with smooth embankment shoulders.
+The Long Drive (LINE): Analytical corridor along -Z with mesa/scrub ridges flanking an editable highway spine. When playing in LINE mode, crossing a chunk threshold advances worldOffsetZ and re-evaluates the analytical function seamlessly so you can traverse forever with zero float precision drift.
+Blank Canvas (FLAT): Zeroed heightfield for pure manual sculpting and zoning.
+State & Physics Separation (No Frame-Loop Fighting):
+Koota ECS (koota + koota/react): Holds high-frequency simulation entities (RemotePeer, ZoneEntity, RoadControlNode) mutated in useFrame via world.query(...).updateEach(...) without triggering React re-renders[1][2].
+Zustand (zustand): Holds only coarse editor state (seed, topology, active tool, brush radius, zone preset, peer count, dirty revision counters).
+Rapier WASM (@react-three/rapier v2) + ecctrl: Terrain uses a column-major HeightfieldCollider (rebuilt cleanly on pointer-up after sculpting/road drags so editing stays 60–120fps)[3][4]. Switching to PLAY (6) drops a physics-driven Ecctrl ShapeCast character onto the road or KHR3-C12 apron[5].
+Cloudflare partyserver + partysocket: One Durable Object room per map (party: "map-room", room: seed), capped at 8 players, persisting the compact op log in DO storage and relaying 20Hz player transforms[6][7]. (Note: Hosted PartyKit was sunset by Cloudflare in favor of partyserver on Workers/Durable Objects[7].)
+Dreamcast++ / PS2 Visuals & Anti-Slop @react-three/uikit: Custom GLSL terrain shader with slope/altitude biome strata, crisp nearest-filtered procedural texel grain, directional Gouraud-style lighting, 4×4 Bayer ordered dithering, and atmospheric distance fog—controlled by a single razor-thin WebGL console bar rendered natively inside <Canvas> via @react-three/uikit[8].
+1. package.json & wrangler.jsonc
+JSON
+// package.json
+{
+  "name": "kolmogorov-map-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "server:dev": "wrangler dev",
+    "server:deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@react-three/drei": "^10.0.0",
+    "@react-three/fiber": "^9.1.0",
+    "@react-three/rapier": "^2.1.0",
+    "@react-three/uikit": "^1.0.78",
+    "ecctrl": "^2.0.0",
+    "koota": "^0.6.6",
+    "partysocket": "^1.1.0",
+    "partyserver": "^0.5.10",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "^0.175.0",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.175.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.0",
+    "vite": "^6.2.0",
+    "wrangler": "^4.0.0"
+  }
+}
+Jsonc
+// wrangler.jsonc
+{
+  "name": "kolmogorov-map-server",
+  "main": "server/map-room.ts",
+  "compatibility_date": "2026-01-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "MapRoom", "class_name": "MapRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["MapRoom"] }
+  ]
+}
+2. Co-op Backend: server/map-room.ts (partyserver Durable Object, 1–8 Players)
+Ts
+import { routePartykitRequest, Server, type Connection } from 'partyserver';
+
+export type MapTopology = 'ring' | 'straight' | 'flat';
+export type ZoneCode = 'KHR3' | 'KHR3-C12' | 'SHAFT' | 'BUNKER';
+
+export type MapOp =
+  | { t: 'sculpt'; x: number; z: number; r: number; d: number }
+  | { t: 'road'; i: number; x: number; z: number }
+  | { t: 'zone'; id: string; code: ZoneCode; x: number; z: number; rot: number; r: number }
+  | { t: 'reset'; seed: string; mode: MapTopology };
+
+export type NetMessage =
+  | { type: 'snapshot'; seed: string; mode: MapTopology; ops: MapOp[]; peers: string[] }
+  | { type: 'op'; op: MapOp }
+  | { type: 'pose'; id: string; p: [number, number, number]; ry: number }
+  | { type: 'peer-join'; id: string }
+  | { type: 'peer-leave'; id: string };
+
+interface RoomState {
+  seed: string;
+  mode: MapTopology;
+  ops: MapOp[];
+}
+
+interface Env {
+  MapRoom: DurableObjectNamespace<MapRoom>;
+}
+
+const MAX_PLAYERS = 8;
+
+export class MapRoom extends Server<Env> {
+  static options = { hibernate: true };
+  private state: RoomState = { seed: 'K7M9P2QR', mode: 'ring', ops: [] };
+
+  async onStart() {
+    const saved = await this.ctx.storage.get<RoomState>('map_state');
+    if (saved) this.state = saved;
+  }
+
+  onConnect(connection: Connection) {
+    const conns = [...this.getConnections()];
+    if (conns.length > MAX_PLAYERS) {
+      connection.close(4008, 'ROOM_FULL_MAX_8');
+      return;
+    }
+
+    const peerIds = conns.map((c) => c.id);
+    const snapshot: NetMessage = {
+      type: 'snapshot',
+      seed: this.state.seed,
+      mode: this.state.mode,
+      ops: this.state.ops,
+      peers: peerIds,
+    };
+    connection.send(JSON.stringify(snapshot));
+
+    const joinMsg: NetMessage = { type: 'peer-join', id: connection.id };
+    this.broadcast(JSON.stringify(joinMsg), [connection.id]);
+  }
+
+  onClose(connection: Connection) {
+    const leaveMsg: NetMessage = { type: 'peer-leave', id: connection.id };
+    this.broadcast(JSON.stringify(leaveMsg), [connection.id]);
+  }
+
+  async onMessage(connection: Connection, raw: string | ArrayBuffer) {
+    if (typeof raw !== 'string') return;
+    let msg: NetMessage;
+    try {
+      msg = JSON.parse(raw) as NetMessage;
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'pose') {
+      msg.id = connection.id;
+      this.broadcast(JSON.stringify(msg), [connection.id]);
+      return;
+    }
+
+    if (msg.type === 'op') {
+      if (msg.op.t === 'reset') {
+        this.state = { seed: msg.op.seed, mode: msg.op.mode, ops: [] };
+      } else {
+        this.state.ops.push(msg.op);
+        if (this.state.ops.length > 4096) this.state.ops.shift();
+      }
+      await this.ctx.storage.put('map_state', this.state);
+      this.broadcast(JSON.stringify(msg), [connection.id]);
+    }
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    return (
+      (await routePartykitRequest(request, env)) ||
+      new Response('Not Found', { status: 404 })
+    );
+  },
+} satisfies ExportedHandler<Env>;
+3. Kolmogorov Terrain, Ring/Straight Spline & Zone Engine: src/core/kolmogorov.ts
+Ts
+import * as THREE from 'three';
+import type { MapOp, MapTopology, ZoneCode } from '../../server/map-room';
+
+export const MAP_SIZE = 256;          // World units (meters)
+export const GRID_RES = 160;          // 160x160 quads -> 25,921 vertices (fast real-time edit + crisp DC++ feel)
+export const VERTS = GRID_RES + 1;
+export const WATER_LEVEL = 1.6;
+export const ROAD_HALF_WIDTH = 3.2;
+export const ROAD_SHOULDER = 5.4;
+
+const ALPHABET = '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; // 35 chars, strictly no '0'
+
+/** Enforce 1-9A-Z, auto-correcting 0 -> O */
+export function sanitizeSeed(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/0/g, 'O')
+    .replace(/[^1-9A-Z]/g, '')
+    .slice(0, 8);
+}
+
+export function randomSeed(): string {
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+  }
+  return out;
+}
+
+function hashSeed(seed: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(a: number) {
+  return () => {
+    let t = (a += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Deterministic 2D gradient noise seeded per-map */
+class SeededNoise2D {
+  private perm = new Uint8Array(512);
+  private gradX = new Float32Array(256);
+  private gradY = new Float32Array(256);
+
+  constructor(seedInt: number) {
+    const rng = mulberry32(seedInt);
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      p[i] = i;
+      const a = rng() * Math.PI * 2;
+      this.gradX[i] = Math.cos(a);
+      this.gradY[i] = Math.sin(a);
+    }
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = p[i];
+      p[i] = p[j];
+      p[j] = tmp;
+    }
+    for (let i = 0; i < 512; i++) this.perm[i] = p[i & 255];
+  }
+
+  sample(x: number, y: number): number {
+    const X = Math.floor(x);
+    const Y = Math.floor(y);
+    const xf = x - X;
+    const yf = y - Y;
+    const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+    const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+
+    const aa = this.perm[(this.perm[X & 255] + (Y & 255)) & 255];
+    const ab = this.perm[(this.perm[X & 255] + ((Y + 1) & 255)) & 255];
+    const ba = this.perm[(this.perm[(X + 1) & 255] + (Y & 255)) & 255];
+    const bb = this.perm[(this.perm[(X + 1) & 255] + ((Y + 1) & 255)) & 255];
+
+    const d00 = this.gradX[aa] * xf + this.gradY[aa] * yf;
+    const d10 = this.gradX[ba] * (xf - 1) + this.gradY[ba] * yf;
+    const d01 = this.gradX[ab] * xf + this.gradY[ab] * (yf - 1);
+    const d11 = this.gradX[bb] * (xf - 1) + this.gradY[bb] * (yf - 1);
+
+    const x1 = d00 + u * (d10 - d00);
+    const x2 = d01 + u * (d11 - d01);
+    return x1 + v * (x2 - x1);
+  }
+
+  fbm(x: number, y: number, octaves = 5): number {
+    let sum = 0;
+    let amp = 0.5;
+    let freq = 1;
+    let norm = 0;
+    for (let i = 0; i < octaves; i++) {
+      sum += this.sample(x * freq, y * freq) * amp;
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2.03;
+    }
+    return sum / norm;
+  }
+
+  ridged(x: number, y: number, octaves = 4): number {
+    let sum = 0;
+    let amp = 0.5;
+    let freq = 1;
+    let weight = 1;
+    for (let i = 0; i < octaves; i++) {
+      let n = 1.0 - Math.abs(this.sample(x * freq, y * freq));
+      n = n * n * weight;
+      weight = Math.min(1, Math.max(0, n * 1.8));
+      sum += n * amp;
+      freq *= 2.12;
+      amp *= 0.48;
+    }
+    return sum;
+  }
+}
+
+export interface RoadNode2D {
+  x: number;
+  z: number;
+}
+
+export interface ZonePlacement {
+  id: string;
+  code: ZoneCode;
+  x: number;
+  z: number;
+  y: number;
+  rot: number;
+  r: number;
+}
+
+export interface BuiltTerrain {
+  /** Row-major (iz * VERTS + ix) for Three.js PlaneGeometry */
+  heights: Float32Array;
+  /** Road influence mask [0..1] per vertex for shoulder gravel shader blending */
+  roadMask: Float32Array;
+  /** Zone apron mask [0..1] per vertex for concrete tinting */
+  zoneMask: Float32Array;
+  /** Column-major (ix * VERTS + iz) for Rapier HeightfieldCollider */
+  rapierHeights: Float32Array;
+  /** Dense sampled 3D points along the graded road centerline */
+  roadSamples: THREE.Vector3[];
+  roadClosed: boolean;
+  roadNodes: RoadNode2D[];
+  zones: ZonePlacement[];
+  spawnPoint: [number, number, number];
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Generate default control points for Ring Road (Rust) or Forever Straight (Long Drive) */
+export function generateDefaultRoadNodes(seed: string, mode: MapTopology): RoadNode2D[] {
+  const rng = mulberry32(hashSeed(seed) ^ 0x9e3779b9);
+
+  if (mode === 'flat') {
+    const nodes: RoadNode2D[] = [];
+    const count = 8;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      nodes.push({ x: Math.cos(a) * 62, z: Math.sin(a) * 62 });
+    }
+    return nodes;
+  }
+
+  if (mode === 'straight') {
+    // 9 editable control points running straight south->north along Z, slight natural meander
+    const nodes: RoadNode2D[] = [];
+    const count = 9;
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const z = (t - 0.5) * (MAP_SIZE * 0.96);
+      const x = (rng() - 0.5) * 4.5 * Math.sin(t * Math.PI);
+      nodes.push({ x, z });
+    }
+    return nodes;
+  }
+
+  // 'ring' -> Rust-style organic coastal/inland ring highway
+  const count = 12;
+  const baseR = MAP_SIZE * 0.285;
+  const nodes: RoadNode2D[] = [];
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const radialJitter = baseR + (rng() - 0.5) * 26;
+    const angJitter = a + (rng() - 0.5) * 0.16;
+    nodes.push({
+      x: Math.cos(angJitter) * radialJitter,
+      z: Math.sin(angJitter) * radialJitter,
+    });
+  }
+  return nodes;
+}
+
+/** Analytical base landscape height at world (wx, wz) with optional Long Drive Z-treadmill offset */
+export function evaluateBaseHeight(
+  noise: SeededNoise2D,
+  wx: number,
+  wz: number,
+  mode: MapTopology,
+  scrollZ = 0
+): number {
+  if (mode === 'flat') return 2.5;
+
+  const z = wz + scrollZ;
+
+  // Domain warp for organic Rust-like tectonic valleys and coves
+  const warpX = noise.fbm(wx * 0.0085 + 11.3, z * 0.0085 - 7.1, 3) * 26;
+  const warpZ = noise.fbm(wx * 0.0085 - 5.4, z * 0.0085 + 19.7, 3) * 26;
+  const px = wx + warpX;
+  const pz = z + warpZ;
+
+  if (mode === 'straight') {
+    // The Long Drive: arid basin corridor near x=0, flanked by dramatic mesas & redrock buttes
+    const corridor = smoothstep(8, 52, Math.abs(wx));
+    const rolling = noise.fbm(px * 0.011, pz * 0.011, 5) * 9.5;
+    const ridges = noise.ridged(px * 0.0095, pz * 0.0095, 4) * 24.0;
+    // Mesa terracing on outer flanks
+    const rawMesa = Math.max(0, rolling + ridges * corridor);
+    const terrace = Math.floor(rawMesa / 4.5) * 4.5 + smoothstep(0.15, 0.85, (rawMesa % 4.5) / 4.5) * 4.5;
+    const desertFloor = 3.2 + noise.fbm(wx * 0.014, z * 0.014, 3) * 2.8;
+    return desertFloor + (terrace * 0.65 + rawMesa * 0.35) * corridor;
+  }
+
+  // 'ring' -> Rust-style procedural island (coastal beaches -> pine foothills -> ridged alpine center)
+  const nx = wx / (MAP_SIZE * 0.47);
+  const nz = z / (MAP_SIZE * 0.47);
+  const dist = Math.sqrt(nx * nx + nz * nz);
+  const coastNoise = noise.fbm(wx * 0.014 + 3.1, z * 0.014 - 2.7, 4) * 0.24;
+  const islandMask = 1.0 - smoothstep(0.58, 1.03, dist + coastNoise);
+
+  const foothills = (noise.fbm(px * 0.011, pz * 0.011, 5) * 0.5 + 0.5) * 14.0;
+  const centralMask = 1.0 - smoothstep(0.12, 0.62, dist);
+  const alpine = noise.ridged(px * 0.0125, pz * 0.0125, 4) * 32.0 * (0.25 + 0.75 * centralMask);
+
+  // Subtle sedimentary strata steps
+  const combined = foothills + alpine;
+  const terraced = combined * 0.8 + (Math.round(combined * 0.35) / 0.35) * 0.2;
+
+  const seabed = -4.5;
+  return seabed + (terraced + 4.5) * islandMask;
+}
+
+/** Full deterministic rebuild from (seed, mode, ops, scrollZ) */
+export function buildKolmogorovTerrain(
+  seed: string,
+  mode: MapTopology,
+  ops: MapOp[],
+  scrollZ = 0
+): BuiltTerrain {
+  const cleanSeed = sanitizeSeed(seed) || 'K7M9P2QR';
+  const noise = new SeededNoise2D(hashSeed(cleanSeed));
+
+  const heights = new Float32Array(VERTS * VERTS);
+  const roadMask = new Float32Array(VERTS * VERTS);
+  const zoneMask = new Float32Array(VERTS * VERTS);
+
+  const half = MAP_SIZE * 0.5;
+  const step = MAP_SIZE / GRID_RES;
+
+  // 1. Base analytical terrain
+  for (let iz = 0; iz < VERTS; iz++) {
+    const wz = -half + iz * step;
+    for (let ix = 0; ix < VERTS; ix++) {
+      const wx = -half + ix * step;
+      heights[iz * VERTS + ix] = evaluateBaseHeight(noise, wx, wz, mode, scrollZ);
+    }
+  }
+
+  // 2. Apply manual sculpt operations (mountains, valleys, craters)
+  const roadNodes = generateDefaultRoadNodes(cleanSeed, mode);
+  const rawZones: Array<Extract<MapOp, { t: 'zone' }>> = [];
+
+  for (const op of ops) {
+    if (op.t === 'sculpt') {
+      const rSq = op.r * op.r;
+      const minX = Math.max(0, Math.floor((op.x - op.r + half) / step));
+      const maxX = Math.min(GRID_RES, Math.ceil((op.x + op.r + half) / step));
+      const minZ = Math.max(0, Math.floor((op.z - op.r + half) / step));
+      const maxZ = Math.min(GRID_RES, Math.ceil((op.z + op.r + half) / step));
+      for (let iz = minZ; iz <= maxZ; iz++) {
+        const wz = -half + iz * step;
+        const dz = wz - op.z;
+        for (let ix = minX; ix <= maxX; ix++) {
+          const wx = -half + ix * step;
+          const dx = wx - op.x;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < rSq) {
+            const w = 1 - Math.sqrt(dSq) / op.r;
+            const falloff = w * w * (3 - 2 * w);
+            heights[iz * VERTS + ix] += op.d * falloff;
+          }
+        }
+      }
+    } else if (op.t === 'road') {
+      if (roadNodes[op.i]) {
+        roadNodes[op.i] = { x: op.x, z: op.z };
+      }
+    } else if (op.t === 'zone') {
+      rawZones.push(op);
+    }
+  }
+
+  const sampleGridHeight = (wx: number, wz: number): number => {
+    const fx = Math.max(0, Math.min(GRID_RES - 0.001, (wx + half) / step));
+    const fz = Math.max(0, Math.min(GRID_RES - 0.001, (wz + half) / step));
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const h00 = heights[z0 * VERTS + x0];
+    const h10 = heights[z0 * VERTS + x0 + 1];
+    const h01 = heights[(z0 + 1) * VERTS + x0];
+    const h11 = heights[(z0 + 1) * VERTS + x0 + 1];
+    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+  };
+
+  // 3. Build & elevation-smooth the road spline (Ring or Forever Straight)
+  const roadClosed = mode !== 'straight';
+  const ctrlPts = roadNodes.map((n) => new THREE.Vector3(n.x, 0, n.z));
+  const curve = new THREE.CatmullRomCurve3(ctrlPts, roadClosed, 'centripetal', 0.5);
+  const sampleCount = roadClosed ? 220 : 180;
+  const roadSamples = curve.getSpacedPoints(sampleCount);
+
+  // Sample raw terrain elevations along spline and clamp above water
+  const rawY = roadSamples.map((p) => Math.max(WATER_LEVEL + 0.85, sampleGridHeight(p.x, p.z)));
+
+  // Multi-pass longitudinal elevation smoothing for driveable grades
+  let smoothY = rawY.slice();
+  const passes = 5;
+  const len = smoothY.length;
+  for (let pass = 0; pass < passes; pass++) {
+    const next = new Array<number>(len);
+    for (let i = 0; i < len; i++) {
+      let acc = 0;
+      let count = 0;
+      for (let k = -4; k <= 4; k++) {
+        let idx = i + k;
+        if (roadClosed) {
+          idx = (idx + len) % len;
+        } else {
+          idx = Math.max(0, Math.min(len - 1, idx));
+        }
+        acc += smoothY[idx];
+        count++;
+      }
+      next[i] = Math.max(WATER_LEVEL + 0.85, acc / count);
+    }
+    smoothY = next;
+  }
+  for (let i = 0; i < len; i++) {
+    roadSamples[i].y = smoothY[i];
+  }
+
+  // 4. Cut-and-fill roadbed grading into the terrain heightfield
+  const totalInfluence = ROAD_HALF_WIDTH + ROAD_SHOULDER;
+  const infSq = totalInfluence * totalInfluence;
+
+  // Spatial bounding box acceleration per spline segment
+  for (let s = 0; s < len - 1; s++) {
+    const a = roadSamples[s];
+    const b = roadSamples[s + 1];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const abLenSq = abx * abx + abz * abz + 1e-6;
+
+    const minX = Math.max(0, Math.floor((Math.min(a.x, b.x) - totalInfluence + half) / step));
+    const maxX = Math.min(GRID_RES, Math.ceil((Math.max(a.x, b.x) + totalInfluence + half) / step));
+    const minZ = Math.max(0, Math.floor((Math.min(a.z, b.z) - totalInfluence + half) / step));
+    const maxZ = Math.min(GRID_RES, Math.ceil((Math.max(a.z, b.z) + totalInfluence + half) / step));
+
+    for (let iz = minZ; iz <= maxZ; iz++) {
+      const wz = -half + iz * step;
+      for (let ix = minX; ix <= maxX; ix++) {
+        const wx = -half + ix * step;
+        const t = Math.max(0, Math.min(1, ((wx - a.x) * abx + (wz - a.z) * abz) / abLenSq));
+        const cx = a.x + abx * t;
+        const cz = a.z + abz * t;
+        const dSq = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
+        if (dSq >= infSq) continue;
+
+        const dist = Math.sqrt(dSq);
+        const blend = 1.0 - smoothstep(ROAD_HALF_WIDTH * 0.82, totalInfluence, dist);
+        const idx = iz * VERTS + ix;
+        if (blend > roadMask[idx]) {
+          const targetY = a.y + (b.y - a.y) * t - 0.06;
+          heights[idx] = heights[idx] * (1 - blend) + targetY * blend;
+          roadMask[idx] = blend;
+        }
+      }
+    }
+  }
+
+  // 5. Stamp manual zones (KHR3, KHR3-C12, SHAFT, BUNKER) with graded aprons + tunnel throat excavation
+  const zones: ZonePlacement[] = [];
+  for (const zop of rawZones) {
+    const baseY = Math.max(WATER_LEVEL + 1.2, sampleGridHeight(zop.x, zop.z));
+    zones.push({ ...zop, y: baseY });
+
+    const padR = zop.r;
+    const outerR = padR + 7.5;
+    const outerSq = outerR * outerR;
+    const cosR = Math.cos(-zop.rot);
+    const sinR = Math.sin(-zop.rot);
+
+    const minX = Math.max(0, Math.floor((zop.x - outerR + half) / step));
+    const maxX = Math.min(GRID_RES, Math.ceil((zop.x + outerR + half) / step));
+    const minZ = Math.max(0, Math.floor((zop.z - outerR + half) / step));
+    const maxZ = Math.min(GRID_RES, Math.ceil((zop.z + outerR + half) / step));
+
+    for (let iz = minZ; iz <= maxZ; iz++) {
+      const wz = -half + iz * step;
+      for (let ix = minX; ix <= maxX; ix++) {
+        const wx = -half + ix * step;
+        const dx = wx - zop.x;
+        const dz = wz - zop.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= outerSq) continue;
+
+        const dist = Math.sqrt(dSq);
+        const blend = 1.0 - smoothstep(padR * 0.72, outerR, dist);
+        const idx = iz * VERTS + ix;
+
+        // Local coordinates for directional tunnel cut (KHR3 & KHR3-C12 carve a recessed deep-dive throat)
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+
+        let targetH = baseY;
+        if ((zop.code === 'KHR3' || zop.code === 'KHR3-C12') && lz < -1.5 && Math.abs(lx) < 5.0) {
+          // Carve descending tunnel ramp behind the portal
+          const rampDepth = smoothstep(-1.5, -padR * 0.85, lz) * (zop.code === 'KHR3-C12' ? 6.5 : 4.2);
+          targetH = baseY - rampDepth;
+        } else if (zop.code === 'SHAFT' && dist < padR * 0.45) {
+          targetH = baseY - 7.5 * (1 - dist / (padR * 0.45));
+        }
+
+        heights[idx] = heights[idx] * (1 - blend) + targetH * blend;
+        zoneMask[idx] = Math.max(zoneMask[idx], blend);
+      }
+    }
+  }
+
+  // 6. Pack column-major height array for Rapier HeightfieldCollider: col * VERTS + row
+  const rapierHeights = new Float32Array(VERTS * VERTS);
+  for (let ix = 0; ix < VERTS; ix++) {
+    for (let iz = 0; iz < VERTS; iz++) {
+      rapierHeights[ix * VERTS + iz] = heights[iz * VERTS + ix];
+    }
+  }
+
+  // Pick a clean road spawn point (or latest KHR3-C12 apron if placed)
+  const sp = roadSamples[Math.floor(roadSamples.length * 0.5)] ?? new THREE.Vector3(0, 4, 0);
+  const spawnPoint: [number, number, number] = [sp.x, sp.y + 2.4, sp.z];
+
+  return {
+    heights,
+    roadMask,
+    zoneMask,
+    rapierHeights,
+    roadSamples,
+    roadClosed,
+    roadNodes,
+    zones,
+    spawnPoint,
+  };
+}
+
+/** Extrude a crisp road ribbon BufferGeometry hugging the graded spline */
+export function buildRoadRibbonGeometry(samples: THREE.Vector3[], closed: boolean): THREE.BufferGeometry {
+  const n = samples.length;
+  const positions = new Float32Array(n * 2 * 3);
+  const normals = new Float32Array(n * 2 * 3);
+  const uvs = new Float32Array(n * 2 * 2);
+  const indices: number[] = [];
+
+  const up = new THREE.Vector3(0, 1, 0);
+  const tangent = new THREE.Vector3();
+  const side = new THREE.Vector3();
+
+  let distAccum = 0;
+
+  for (let i = 0; i < n; i++) {
+    const prev = samples[i === 0 ? (closed ? n - 2 : 0) : i - 1];
+    const curr = samples[i];
+    const next = samples[i === n - 1 ? (closed ? 1 : n - 1) : i + 1];
+
+    if (i > 0) distAccum += curr.distanceTo(samples[i - 1]);
+
+    tangent.subVectors(next, prev).normalize();
+    side.crossVectors(up, tangent).normalize();
+
+    const yLift = curr.y + 0.14;
+    const lx = curr.x - side.x * ROAD_HALF_WIDTH;
+    const lz = curr.z - side.z * ROAD_HALF_WIDTH;
+    const rx = curr.x + side.x * ROAD_HALF_WIDTH;
+    const rz = curr.z + side.z * ROAD_HALF_WIDTH;
+
+    const vIdx = i * 2;
+    positions[vIdx * 3] = lx;
+    positions[vIdx * 3 + 1] = yLift;
+    positions[vIdx * 3 + 2] = lz;
+
+    positions[(vIdx + 1) * 3] = rx;
+    positions[(vIdx + 1) * 3 + 1] = yLift;
+    positions[(vIdx + 1) * 3 + 2] = rz;
+
+    normals[vIdx * 3 + 1] = 1;
+    normals[(vIdx + 1) * 3 + 1] = 1;
+
+    uvs[vIdx * 2] = 0;
+    uvs[vIdx * 2 + 1] = distAccum * 0.14;
+    uvs[(vIdx + 1) * 2] = 1;
+    uvs[(vIdx + 1) * 2 + 1] = distAccum * 0.14;
+
+    if (i < n - 1) {
+      const a = vIdx;
+      const b = vIdx + 1;
+      const c = vIdx + 2;
+      const d = vIdx + 3;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+4. Koota ECS World + Zustand Store: src/ecs/world.ts
+Ts
+import { createWorld, trait } from 'koota';
+import { create } from 'zustand';
+import type { MapOp, MapTopology, ZoneCode } from '../../server/map-room';
+import { randomSeed, sanitizeSeed } from '../core/kolmogorov';
+
+/* ── Koota ECS Traits (High-Frequency Simulation State) ─────────────────── */
+export const PeerTag = trait();
+export const PeerMeta = trait({ id: '', color: '#ff8a3d' });
+export const PeerPose = trait({
+  x: 0,
+  y: 4,
+  z: 0,
+  tx: 0,
+  ty: 4,
+  tz: 0,
+  ry: 0,
+  try: 0,
+});
+
+export const ZoneTag = trait();
+export const ZoneData = trait({
+  id: '',
+  code: 'KHR3-C12' as ZoneCode,
+  x: 0,
+  y: 0,
+  z: 0,
+  rot: 0,
+  r: 14,
+});
+
+export const ecsWorld = createWorld();
+
+const PEER_COLORS = ['#ff8a3d', '#4ce0b3', '#f5d547', '#ff5978', '#68a6ff', '#c57bff', '#9bff6e', '#ffffff'];
+
+export function upsertPeer(id: string, p?: [number, number, number], ry?: number) {
+  let found = false;
+  ecsWorld.query(PeerTag, PeerMeta, PeerPose).updateEach(([meta, pose]) => {
+    if (meta.id === id) {
+      found = true;
+      if (p) {
+        pose.tx = p[0];
+        pose.ty = p[1];
+        pose.tz = p[2];
+      }
+      if (ry !== undefined) pose.try = ry;
+    }
+  });
+  if (!found) {
+    const color = PEER_COLORS[Math.abs(id.charCodeAt(0) + id.length) % PEER_COLORS.length];
+    ecsWorld.spawn(
+      PeerTag,
+      PeerMeta({ id, color }),
+      PeerPose({
+        x: p?.[0] ?? 0,
+        y: p?.[1] ?? 5,
+        z: p?.[2] ?? 0,
+        tx: p?.[0] ?? 0,
+        ty: p?.[1] ?? 5,
+        tz: p?.[2] ?? 0,
+        ry: ry ?? 0,
+        try: ry ?? 0,
+      })
+    );
+  }
+}
+
+export function removePeer(id: string) {
+  const toDestroy: ReturnType<typeof ecsWorld.spawn>[] = [];
+  ecsWorld.query(PeerTag, PeerMeta).forEach((entity) => {
+    if (entity.get(PeerMeta)?.id === id) toDestroy.push(entity);
+  });
+  toDestroy.forEach((e) => e.destroy());
+}
+
+/* ── Zustand Store (Coarse Editor Controls + Kolmogorov Op Log) ─────────── */
+export type EditorTool = 'view' | 'raise' | 'lower' | 'road' | 'zone' | 'play';
+
+interface EditorState {
+  seed: string;
+  mode: MapTopology;
+  tool: EditorTool;
+  brushRadius: number;
+  brushStrength: number;
+  zonePreset: ZoneCode;
+  ops: MapOp[];
+  scrollZ: number;
+  peerCount: number;
+  colliderVersion: number;
+  netSendOp: ((op: MapOp) => void) | null;
+
+  setNetSendOp: (fn: ((op: MapOp) => void) | null) => void;
+  setPeerCount: (n: number) => void;
+  setTool: (tool: EditorTool) => void;
+  setZonePreset: (z: ZoneCode) => void;
+  stepBrushRadius: (delta: number) => void;
+  setSeed: (raw: string, broadcast?: boolean) => void;
+  rerollSeed: () => void;
+  setMode: (mode: MapTopology, broadcast?: boolean) => void;
+  pushOp: (op: MapOp, fromNetwork?: boolean) => void;
+  applySnapshot: (seed: string, mode: MapTopology, ops: MapOp[]) => void;
+  bumpCollider: () => void;
+  advanceScrollZ: (dz: number) => void;
+}
+
+export const useEditorStore = create<EditorState>((set, get) => ({
+  seed: 'K7M9P2QR',
+  mode: 'ring',
+  tool: 'view',
+  brushRadius: 14,
+  brushStrength: 1.4,
+  zonePreset: 'KHR3-C12',
+  ops: [],
+  scrollZ: 0,
+  peerCount: 1,
+  colliderVersion: 0,
+  netSendOp: null,
+
+  setNetSendOp: (fn) => set({ netSendOp: fn }),
+  setPeerCount: (peerCount) => set({ peerCount }),
+  setTool: (tool) => set({ tool }),
+  setZonePreset: (zonePreset) => set({ zonePreset }),
+  stepBrushRadius: (delta) =>
+    set((s) => ({ brushRadius: Math.max(4, Math.min(48, s.brushRadius + delta)) })),
+
+  setSeed: (raw, broadcast = true) => {
+    const clean = sanitizeSeed(raw);
+    set({ seed: clean, ops: [], scrollZ: 0, colliderVersion: get().colliderVersion + 1 });
+    if (broadcast && clean.length === 8) {
+      get().netSendOp?.({ t: 'reset', seed: clean, mode: get().mode });
+    }
+  },
+
+  rerollSeed: () => {
+    const next = randomSeed();
+    get().setSeed(next, true);
+  },
+
+  setMode: (mode, broadcast = true) => {
+    set((s) => ({ mode, ops: [], scrollZ: 0, colliderVersion: s.colliderVersion + 1 }));
+    if (broadcast) {
+      get().netSendOp?.({ t: 'reset', seed: get().seed, mode });
+    }
+  },
+
+  pushOp: (op, fromNetwork = false) => {
+    if (op.t === 'reset') {
+      set((s) => ({
+        seed: sanitizeSeed(op.seed) || s.seed,
+        mode: op.mode,
+        ops: [],
+        scrollZ: 0,
+        colliderVersion: s.colliderVersion + 1,
+      }));
+      return;
+    }
+    set((s) => ({
+      ops: [...s.ops, op],
+      colliderVersion: op.t === 'zone' ? s.colliderVersion + 1 : s.colliderVersion,
+    }));
+    if (!fromNetwork) get().netSendOp?.(op);
+  },
+
+  applySnapshot: (seed, mode, ops) =>
+    set((s) => ({
+      seed: sanitizeSeed(seed) || s.seed,
+      mode,
+      ops,
+      scrollZ: 0,
+      colliderVersion: s.colliderVersion + 1,
+    })),
+
+  bumpCollider: () => set((s) => ({ colliderVersion: s.colliderVersion + 1 })),
+  advanceScrollZ: (dz) =>
+    set((s) => ({ scrollZ: s.scrollZ + dz, colliderVersion: s.colliderVersion + 1 })),
+}));
+5. Co-op WebSocket Sync (partysocket → Koota + Zustand): src/net/usePartySync.ts
+Ts
+import { useEffect, useRef } from 'react';
+import PartySocket from 'partysocket';
+import type { MapOp, NetMessage } from '../../server/map-room';
+import { removePeer, upsertPeer, useEditorStore } from '../ecs/world';
+
+const PARTY_HOST = import.meta.env.VITE_PARTY_HOST || '127.0.0.1:8787';
+
+export function usePartySync(roomId = 'kolmogorov-alpha') {
+  const socketRef = useRef<PartySocket | null>(null);
+  const setNetSendOp = useEditorStore((s) => s.setNetSendOp);
+  const setPeerCount = useEditorStore((s) => s.setPeerCount);
+  const applySnapshot = useEditorStore((s) => s.applySnapshot);
+  const pushOp = useEditorStore((s) => s.pushOp);
+
+  useEffect(() => {
+    const socket = new PartySocket({
+      host: PARTY_HOST,
+      party: 'map-room',
+      room: roomId,
+    });
+    socketRef.current = socket;
+
+    const sendOp = (op: MapOp) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        const msg: NetMessage = { type: 'op', op };
+        socket.send(JSON.stringify(msg));
+      }
+    };
+    setNetSendOp(sendOp);
+
+    const activePeers = new Set<string>();
+
+    socket.addEventListener('message', (ev) => {
+      if (typeof ev.data !== 'string') return;
+      let msg: NetMessage;
+      try {
+        msg = JSON.parse(ev.data) as NetMessage;
+      } catch {
+        return;
+      }
+
+      if (msg.type === 'snapshot') {
+        applySnapshot(msg.seed, msg.mode, msg.ops);
+        activePeers.clear();
+        for (const id of msg.peers) {
+          activePeers.add(id);
+          if (id !== socket.id) upsertPeer(id);
+        }
+        setPeerCount(Math.max(1, activePeers.size));
+      } else if (msg.type === 'peer-join') {
+        activePeers.add(msg.id);
+        if (msg.id !== socket.id) upsertPeer(msg.id);
+        setPeerCount(Math.max(1, activePeers.size));
+      } else if (msg.type === 'peer-leave') {
+        activePeers.delete(msg.id);
+        removePeer(msg.id);
+        setPeerCount(Math.max(1, activePeers.size));
+      } else if (msg.type === 'pose') {
+        upsertPeer(msg.id, msg.p, msg.ry);
+      } else if (msg.type === 'op') {
+        pushOp(msg.op, true);
+      }
+    });
+
+    return () => {
+      setNetSendOp(null);
+      socket.close();
+      socketRef.current = null;
+    };
+  }, [roomId, applySnapshot, pushOp, setNetSendOp, setPeerCount]);
+
+  return socketRef;
+}
+6. Dreamcast++ / PS2 Terrain & Road Shaders: src/shaders/dcps2Terrain.ts
+Ts
+import * as THREE from 'three';
+
+/** Procedural crisp 64x64 nearest-filtered surface grain (Dreamcast++ texel look) */
+function createDCDetailTexture(): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 1337;
+  for (let i = 0; i < size * size; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = 192 + ((seed >>> 24) & 63);
+    data[i * 4] = v;
+    data[i * 4 + 1] = v;
+    data[i * 4 + 2] = v;
+    data[i * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Procedural crisp 64x128 asphalt road texture with center dashed yellow stripe */
+export function createDCRoadTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#33363b';
+  ctx.fillRect(0, 0, 64, 128);
+
+  // Asphalt grit
+  for (let y = 0; y < 128; y += 2) {
+    for (let x = 0; x < 64; x += 2) {
+      const n = ((x * 37 ^ y * 17) & 15) - 8;
+      const g = 52 + n;
+      ctx.fillStyle = `rgb(${g},${g + 2},${g + 5})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  // Shoulder edge wear
+  ctx.fillStyle = '#5c594e';
+  ctx.fillRect(0, 0, 5, 128);
+  ctx.fillRect(59, 0, 5, 128);
+  // White fog lines
+  ctx.fillStyle = '#bfc4c2';
+  ctx.fillRect(7, 0, 2, 128);
+  ctx.fillRect(55, 0, 2, 128);
+  // Center dashed yellow line
+  ctx.fillStyle = '#e5b842';
+  ctx.fillRect(30, 12, 4, 48);
+  ctx.fillRect(30, 76, 4, 40);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+export function createDCPS2TerrainMaterial(): THREE.ShaderMaterial {
+  const detailTex = createDCDetailTexture();
+
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSunDir: { value: new THREE.Vector3(0.58, 0.72, 0.38).normalize() },
+      uFogColor: { value: new THREE.Color('#88a8bd') },
+      uFogNear: { value: 95.0 },
+      uFogFar: { value: 295.0 },
+      uWaterLevel: { value: 1.6 },
+      uDetailTex: { value: detailTex },
+      uBrushPos: { value: new THREE.Vector3(9999, 0, 9999) },
+      uBrushRadius: { value: 14.0 },
+      uBrushActive: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aRoad;
+      attribute float aZone;
+
+      varying vec3 vWorldPos;
+      varying vec3 vNormal;
+      varying float vRoad;
+      varying float vZone;
+      varying float vFogDepth;
+
+      void main() {
+        vRoad = aRoad;
+        vZone = aZone;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vec4 mvPos = viewMatrix * wp;
+        vFogDepth = -mvPos.z;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      uniform float uWaterLevel;
+      uniform sampler2D uDetailTex;
+      uniform vec3 uBrushPos;
+      uniform float uBrushRadius;
+      uniform float uBrushActive;
+
+      varying vec3 vWorldPos;
+      varying vec3 vNormal;
+      varying float vRoad;
+      varying float vZone;
+      varying float vFogDepth;
+
+      // 4x4 Bayer ordered dithering matrix (PS2/Dreamcast crisp color grading)
+      float bayer4(vec2 p) {
+        int x = int(mod(p.x, 4.0));
+        int y = int(mod(p.y, 4.0));
+        int idx = y * 4 + x;
+        if (idx == 0) return 0.0/16.0;
+        if (idx == 1) return 8.0/16.0;
+        if (idx == 2) return 2.0/16.0;
+        if (idx == 3) return 10.0/16.0;
+        if (idx == 4) return 12.0/16.0;
+        if (idx == 5) return 4.0/16.0;
+        if (idx == 6) return 14.0/16.0;
+        if (idx == 7) return 6.0/16.0;
+        if (idx == 8) return 3.0/16.0;
+        if (idx == 9) return 11.0/16.0;
+        if (idx == 10) return 1.0/16.0;
+        if (idx == 11) return 9.0/16.0;
+        if (idx == 12) return 15.0/16.0;
+        if (idx == 13) return 7.0/16.0;
+        if (idx == 14) return 13.0/16.0;
+        return 5.0/16.0;
+      }
+
+      void main() {
+        vec3 n = normalize(vNormal);
+        float h = vWorldPos.y;
+        float slope = 1.0 - clamp(n.y, 0.0, 1.0);
+
+        // Rust-inspired temperate / arid biome palette
+        vec3 cWetSand  = vec3(0.56, 0.50, 0.36);
+        vec3 cSand     = vec3(0.76, 0.69, 0.51);
+        vec3 cGrass    = vec3(0.31, 0.44, 0.25);
+        vec3 cPine     = vec3(0.21, 0.32, 0.21);
+        vec3 cCliff    = vec3(0.41, 0.39, 0.36);
+        vec3 cSnow     = vec3(0.84, 0.87, 0.90);
+        vec3 cGravel   = vec3(0.45, 0.43, 0.38);
+        vec3 cConcrete = vec3(0.47, 0.49, 0.50);
+
+        // Altitude transitions
+        vec3 col = mix(cWetSand, cSand, smoothstep(uWaterLevel - 0.3, uWaterLevel + 1.4, h));
+        col = mix(col, cGrass, smoothstep(uWaterLevel + 1.6, uWaterLevel + 5.2, h));
+        col = mix(col, cPine,  smoothstep(10.0, 18.0, h));
+        col = mix(col, cSnow,  smoothstep(23.0, 29.0, h));
+
+        // Strata rock banding on cliffs
+        float strata = 0.9 + 0.1 * sin(h * 1.9);
+        float cliffMask = smoothstep(0.18, 0.42, slope);
+        col = mix(col, cCliff * strata, cliffMask);
+
+        // Road embankment gravel & Zone concrete apron
+        col = mix(col, cGravel, smoothstep(0.15, 0.85, vRoad));
+        col = mix(col, cConcrete, smoothstep(0.2, 0.8, vZone));
+
+        // Crisp nearest-neighbor DC++ texel grain
+        float grain = texture2D(uDetailTex, vWorldPos.xz * 0.22).r;
+        col *= (0.86 + grain * 0.24);
+
+        // Clean Dreamcast / PS2 directional + sky hemisphere lighting
+        float ndl = max(dot(n, uSunDir), 0.0);
+        vec3 skyAmb = mix(vec3(0.24, 0.27, 0.31), vec3(0.42, 0.50, 0.58), n.y * 0.5 + 0.5);
+        vec3 lit = col * (skyAmb + vec3(0.95, 0.91, 0.82) * ndl * 0.88);
+
+        // Minimalist brush ring reticle on terrain surface
+        if (uBrushActive > 0.5) {
+          float d = length(vWorldPos.xz - uBrushPos.xz);
+          float ring = smoothstep(0.55, 0.0, abs(d - uBrushRadius));
+          lit = mix(lit, vec3(1.0, 0.86, 0.28), ring * 0.85);
+        }
+
+        // Depth-cued Dreamcast horizon fog
+        float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+        lit = mix(lit, uFogColor, fogFactor);
+
+        // Subtle 18-bit PS2/DC ordered Bayer dithering
+        float dither = (bayer4(gl_FragCoord.xy) - 0.5) / 42.0;
+        lit = floor((lit + dither) * 48.0 + 0.5) / 48.0;
+
+        gl_FragColor = vec4(lit, 1.0);
+      }
+    `,
+  });
+}
+7. Terrain, Spline Editor & KHR3 / KHR3-C12 Tunnel Portals: src/scene/TerrainSystem.tsx
+Tsx
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { type ThreeEvent, useThree } from '@react-three/fiber';
+import { CuboidCollider, HeightfieldCollider, RigidBody } from '@react-three/rapier';
+import {
+  buildKolmogorovTerrain,
+  buildRoadRibbonGeometry,
+  GRID_RES,
+  MAP_SIZE,
+  VERTS,
+  WATER_LEVEL,
+  type ZonePlacement,
+} from '../core/kolmogorov';
+import { useEditorStore } from '../ecs/world';
+import { createDCPS2TerrainMaterial, createDCRoadTexture } from '../shaders/dcps2Terrain';
+
+/** Industrial brutalist deep-dive tunnel portal / bunker prefabs (KHR3 & KHR3-C12) */
+function ZoneStructure({ zone }: { zone: ZonePlacement }) {
+  const isDeepDive = zone.code === 'KHR3-C12';
+  const isKHR3 = zone.code === 'KHR3';
+
+  return (
+    <group position={[zone.x, zone.y, zone.z]} rotation={[0, zone.rot, 0]}>
+      {/* Concrete Blast Apron */}
+      <RigidBody type="fixed" colliders={false}>
+        <CuboidCollider args={[zone.r * 0.55, 0.25, zone.r * 0.55]} position={[0, -0.15, 0]} />
+        <mesh position={[0, 0.05, 0]} receiveShadow>
+          <boxGeometry args={[zone.r * 1.1, 0.22, zone.r * 1.1]} />
+          <meshLambertMaterial color="#585d60" />
+        </mesh>
+
+        {(isDeepDive || isKHR3) && (
+          <group position={[0, 0, -2.5]}>
+            {/* Reinforced Brutalist Portal Headwall */}
+            <CuboidCollider args={[1.2, 3.2, 2.2]} position={[-4.8, 3.0, 0]} />
+            <CuboidCollider args={[1.2, 3.2, 2.2]} position={[4.8, 3.0, 0]} />
+            <CuboidCollider args={[6.0, 1.3, 2.2]} position={[0, 6.2, 0]} />
+
+            <mesh position={[-4.8, 3.0, 0]}>
+              <boxGeometry args={[2.4, 6.4, 4.4]} />
+              <meshLambertMaterial color="#686d6f" />
+            </mesh>
+            <mesh position={[4.8, 3.0, 0]}>
+              <boxGeometry args={[2.4, 6.4, 4.4]} />
+              <meshLambertMaterial color="#686d6f" />
+            </mesh>
+            <mesh position={[0, 6.2, 0]}>
+              <boxGeometry args={[12.0, 2.6, 4.6]} />
+              <meshLambertMaterial color="#5c6163" />
+            </mesh>
+
+            {/* Hazard Header Beam */}
+            <mesh position={[0, 5.1, 2.35]}>
+              <boxGeometry args={[8.2, 0.55, 0.2]} />
+              <meshBasicMaterial color={isDeepDive ? '#e59f24' : '#d65231'} />
+            </mesh>
+
+            {/* Descending Deep-Dive Tunnel Throat (dark interior shell) */}
+            <mesh position={[0, 2.0, -6.2]} rotation={[0.24, 0, 0]}>
+              <boxGeometry args={[7.4, 5.4, 14.0]} />
+              <meshBasicMaterial color="#0b0d10" side={THREE.BackSide} />
+            </mesh>
+            <mesh position={[0, 4.7, -6.2]} rotation={[0.24, 0, 0]}>
+              <boxGeometry args={[8.4, 0.8, 14.0]} />
+              <meshLambertMaterial color="#4a4e51" />
+            </mesh>
+
+            {/* Twin Ventilation Stacks (KHR3-C12 Deep-Dive signature) */}
+            {isDeepDive && (
+              <>
+                <mesh position={[-3.4, 9.2, -1.2]}>
+                  <cylinderGeometry args={[0.75, 0.9, 3.8, 8]} />
+                  <meshLambertMaterial color="#4c5357" />
+                </mesh>
+                <mesh position={[3.4, 9.2, -1.2]}>
+                  <cylinderGeometry args={[0.75, 0.9, 3.8, 8]} />
+                  <meshLambertMaterial color="#4c5357" />
+                </mesh>
+                {/* Portal Beacon */}
+                <mesh position={[0, 7.8, 2.2]}>
+                  <boxGeometry args={[0.7, 0.7, 0.7]} />
+                  <meshBasicMaterial color="#ff5e2b" />
+                </mesh>
+              </>
+            )}
+          </group>
+        )}
+
+        {zone.code === 'SHAFT' && (
+          <group>
+            <mesh position={[0, 0.9, 0]}>
+              <cylinderGeometry args={[4.4, 4.8, 1.8, 8, 1, true]} />
+              <meshLambertMaterial color="#676b6d" side={THREE.DoubleSide} />
+            </mesh>
+            <mesh position={[0, -2.5, 0]}>
+              <cylinderGeometry args={[3.9, 3.9, 6.0, 8]} />
+              <meshBasicMaterial color="#080a0d" />
+            </mesh>
+          </group>
+        )}
+
+        {zone.code === 'BUNKER' && (
+          <group>
+            <CuboidCollider args={[5.5, 2.0, 4.5]} position={[0, 2.0, 0]} />
+            <mesh position={[0, 2.0, 0]}>
+              <boxGeometry args={[11, 4, 9]} />
+              <meshLambertMaterial color="#5c605a" />
+            </mesh>
+            <mesh position={[0, 2.8, 4.55]}>
+              <boxGeometry args={[6.5, 0.7, 0.2]} />
+              <meshBasicMaterial color="#121518" />
+            </mesh>
+          </group>
+        )}
+      </RigidBody>
+    </group>
+  );
+}
+
+interface TerrainSystemProps {
+  onSpawnReady: (spawn: [number, number, number]) => void;
+  setOrbitEnabled: (enabled: boolean) => void;
+}
+
+export function TerrainSystem({ onSpawnReady, setOrbitEnabled }: TerrainSystemProps) {
+  const seed = useEditorStore((s) => s.seed);
+  const mode = useEditorStore((s) => s.mode);
+  const ops = useEditorStore((s) => s.ops);
+  const scrollZ = useEditorStore((s) => s.scrollZ);
+  const tool = useEditorStore((s) => s.tool);
+  const brushRadius = useEditorStore((s) => s.brushRadius);
+  const brushStrength = useEditorStore((s) => s.brushStrength);
+  const zonePreset = useEditorStore((s) => s.zonePreset);
+  const colliderVersion = useEditorStore((s) => s.colliderVersion);
+  const pushOp = useEditorStore((s) => s.pushOp);
+  const bumpCollider = useEditorStore((s) => s.bumpCollider);
+
+  const [dragNodeIdx, setDragNodeIdx] = useState<number | null>(null);
+  const isSculptingRef = useRef(false);
+  const lastSculptTimeRef = useRef(0);
+  const { gl } = useThree();
+
+  // Rebuild deterministic Kolmogorov terrain
+  const built = useMemo(
+    () => buildKolmogorovTerrain(seed, mode, ops, scrollZ),
+    [seed, mode, ops, scrollZ]
+  );
+
+  useEffect(() => {
+    onSpawnReady(built.spawnPoint);
+  }, [built.spawnPoint, onSpawnReady]);
+
+  // Persistent PlaneGeometry updated in-place for zero GC stutter during sculpting/road drag
+  const terrainGeo = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, GRID_RES, GRID_RES);
+    geo.rotateX(-Math.PI / 2);
+    geo.setAttribute('aRoad', new THREE.BufferAttribute(new Float32Array(VERTS * VERTS), 1));
+    geo.setAttribute('aZone', new THREE.BufferAttribute(new Float32Array(VERTS * VERTS), 1));
+    return geo;
+  }, []);
+
+  useEffect(() => {
+    const pos = terrainGeo.attributes.position as THREE.BufferAttribute;
+    const roadAttr = terrainGeo.attributes.aRoad as THREE.BufferAttribute;
+    const zoneAttr = terrainGeo.attributes.aZone as THREE.BufferAttribute;
+
+    for (let i = 0; i < VERTS * VERTS; i++) {
+      pos.setY(i, built.heights[i]);
+      roadAttr.setX(i, built.roadMask[i]);
+      zoneAttr.setX(i, built.zoneMask[i]);
+    }
+    pos.needsUpdate = true;
+    roadAttr.needsUpdate = true;
+    zoneAttr.needsUpdate = true;
+    terrainGeo.computeVertexNormals();
+  }, [built, terrainGeo]);
+
+  const terrainMat = useMemo(() => createDCPS2TerrainMaterial(), []);
+  const roadTex = useMemo(() => createDCRoadTexture(), []);
+  const roadGeo = useMemo(
+    () => buildRoadRibbonGeometry(built.roadSamples, built.roadClosed),
+    [built.roadSamples, built.roadClosed]
+  );
+
+  useEffect(() => () => roadGeo.dispose(), [roadGeo]);
+
+  useEffect(() => {
+    terrainMat.uniforms.uBrushRadius.value = brushRadius;
+    terrainMat.uniforms.uBrushActive.value =
+      tool === 'raise' || tool === 'lower' || tool === 'zone' ? 1.0 : 0.0;
+  }, [tool, brushRadius, terrainMat]);
+
+  // Release sculpt/drag cleanly even if pointer leaves mesh
+  useEffect(() => {
+    const onUp = () => {
+      if (isSculptingRef.current || dragNodeIdx !== null) {
+        isSculptingRef.current = false;
+        setDragNodeIdx(null);
+        setOrbitEnabled(true);
+        bumpCollider();
+      }
+    };
+    window.addEventListener('pointerup', onUp);
+    return () => window.removeEventListener('pointerup', onUp);
+  }, [dragNodeIdx, setOrbitEnabled, bumpCollider]);
+
+  const applySculpt = (pt: THREE.Vector3) => {
+    const now = performance.now();
+    if (now - lastSculptTimeRef.current < 32) return;
+    lastSculptTimeRef.current = now;
+    const sign = tool === 'raise' ? 1 : -1;
+    pushOp({ t: 'sculpt', x: pt.x, z: pt.z, r: brushRadius, d: sign * brushStrength });
+  };
+
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (e.button !== 0) return;
+    if (tool === 'raise' || tool === 'lower') {
+      e.stopPropagation();
+      isSculptingRef.current = true;
+      setOrbitEnabled(false);
+      applySculpt(e.point);
+    } else if (tool === 'zone') {
+      e.stopPropagation();
+      // Orient portal toward center of map so tunnels face cleanly into hillsides/roads
+      const rot = Math.atan2(-e.point.x, -e.point.z);
+      pushOp({
+        t: 'zone',
+        id: `${zonePreset}-${Date.now().toString(36)}`,
+        code: zonePreset,
+        x: Number(e.point.x.toFixed(2)),
+        z: Number(e.point.z.toFixed(2)),
+        rot: Number(rot.toFixed(3)),
+        r: zonePreset === 'KHR3-C12' ? 15 : 12,
+      });
+    }
+  };
+
+  const handlePointerMove = (e: ThreeEvent<PointerEvent>) => {
+    terrainMat.uniforms.uBrushPos.value.copy(e.point);
+    if (isSculptingRef.current && (tool === 'raise' || tool === 'lower')) {
+      e.stopPropagation();
+      applySculpt(e.point);
+    } else if (dragNodeIdx !== null && tool === 'road') {
+      e.stopPropagation();
+      const clampedX = Math.max(-MAP_SIZE * 0.45, Math.min(MAP_SIZE * 0.45, e.point.x));
+      const clampedZ = Math.max(-MAP_SIZE * 0.45, Math.min(MAP_SIZE * 0.45, e.point.z));
+      pushOp({ t: 'road', i: dragNodeIdx, x: clampedX, z: clampedZ });
+    }
+  };
+
+  useEffect(() => {
+    gl.domElement.style.cursor =
+      tool === 'raise' || tool === 'lower' || tool === 'zone' ? 'crosshair' : 'default';
+  }, [tool, gl]);
+
+  return (
+    <group>
+      {/* Visual Terrain Mesh */}
+      <mesh
+        geometry={terrainGeo}
+        material={terrainMat}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+      />
+
+      {/* Rapier WASM Heightfield Collider (exact column-major match) */}
+      <RigidBody type="fixed" colliders={false} key={`hf-${colliderVersion}`}>
+        <HeightfieldCollider
+          args={[GRID_RES, GRID_RES, built.rapierHeights, { x: MAP_SIZE, y: 1, z: MAP_SIZE }]}
+        />
+      </RigidBody>
+
+      {/* Road Ribbon Mesh (Ring Road or Forever Straight) */}
+      <mesh geometry={roadGeo}>
+        <meshLambertMaterial map={roadTex} polygonOffset polygonOffsetFactor={-1} />
+      </mesh>
+
+      {/* Editable Road Spline Nodes (shown when ROAD tool is active) */}
+      {tool === 'road' &&
+        built.roadNodes.map((node, idx) => {
+          const sampleIdx = Math.min(
+            built.roadSamples.length - 1,
+            Math.floor((idx / built.roadNodes.length) * built.roadSamples.length)
+          );
+          const y = (built.roadSamples[sampleIdx]?.y ?? 4) + 2.4;
+          return (
+            <mesh
+              key={idx}
+              position={[node.x, y, node.z]}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setDragNodeIdx(idx);
+                setOrbitEnabled(false);
+              }}
+            >
+              <octahedronGeometry args={[2.1, 0]} />
+              <meshBasicMaterial color={dragNodeIdx === idx ? '#ff4d2e' : '#ffe047'} wireframe={false} />
+            </mesh>
+          );
+        })}
+
+      {/* Ocean Plane (visible in Ring mode / low valleys) */}
+      {mode !== 'straight' && (
+        <mesh position={[0, WATER_LEVEL, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[MAP_SIZE * 2.4, MAP_SIZE * 2.4]} />
+          <meshBasicMaterial color="#2a5d7c" transparent opacity={0.82} />
+        </mesh>
+      )}
+
+      {/* Stamped Zones (KHR3, KHR3-C12, SHAFT, BUNKER) */}
+      {built.zones.map((z) => (
+        <ZoneStructure key={z.id} zone={z} />
+      ))}
+    </group>
+  );
+}
+8. Ecctrl Player + Koota ECS Co-op Peers + Infinite Highway Treadmill: src/scene/PlayerRig.tsx
+Tsx
+import React, { useRef } from 'react';
+import * as THREE from 'three';
+import { useFrame } from '@react-three/fiber';
+import type { RapierRigidBody } from '@react-three/rapier';
+import { Ecctrl } from 'ecctrl';
+import { useQuery } from 'koota/react';
+import type PartySocket from 'partysocket';
+import type { NetMessage } from '../../server/map-room';
+import { ecsWorld, PeerMeta, PeerPose, PeerTag, useEditorStore } from '../ecs/world';
+
+/** Remote 1-8 co-op player avatars interpolated via Koota ECS (zero React re-renders per tick) */
+function RemotePeerAvatar({ entity }: { entity: ReturnType<typeof ecsWorld.spawn> }) {
+  const groupRef = useRef<THREE.Group>(null);
+  const meta = entity.get(PeerMeta);
+
+  useFrame((_, dt) => {
+    const pose = entity.get(PeerPose);
+    if (!pose || !groupRef.current) return;
+    const lerp = Math.min(1, dt * 14);
+    pose.x += (pose.tx - pose.x) * lerp;
+    pose.y += (pose.ty - pose.y) * lerp;
+    pose.z += (pose.tz - pose.z) * lerp;
+    pose.ry += (pose.try - pose.ry) * lerp;
+    groupRef.current.position.set(pose.x, pose.y, pose.z);
+    groupRef.current.rotation.y = pose.ry;
+  });
+
+  return (
+    <group ref={groupRef}>
+      <mesh position={[0, 0.9, 0]}>
+        <capsuleGeometry args={[0.38, 0.95, 4, 8]} />
+        <meshLambertMaterial color={meta?.color ?? '#ff8a3d'} />
+      </mesh>
+      <mesh position={[0, 1.35, 0.34]}>
+        <boxGeometry args={[0.42, 0.16, 0.18]} />
+        <meshBasicMaterial color="#12161b" />
+      </mesh>
+    </group>
+  );
+}
+
+interface PlayerRigProps {
+  spawnPoint: [number, number, number];
+  socketRef: React.RefObject<PartySocket | null>;
+}
+
+export function PlayerRig({ spawnPoint, socketRef }: PlayerRigProps) {
+  const tool = useEditorStore((s) => s.tool);
+  const mode = useEditorStore((s) => s.mode);
+  const advanceScrollZ = useEditorStore((s) => s.advanceScrollZ);
+
+  const peers = useQuery(PeerTag, PeerMeta, PeerPose);
+  const bodyRef = useRef<RapierRigidBody | null>(null);
+  const lastNetSendRef = useRef(0);
+
+  // Broadcast 20Hz local player pose + "The Long Drive" infinite road treadmill wrap
+  useFrame((state) => {
+    if (tool !== 'play' || !bodyRef.current) return;
+    const t = bodyRef.current.translation();
+
+    // Infinite straight highway treadmill: wrap player back smoothly before reaching map edge
+    if (mode === 'straight' && Math.abs(t.z) > 85) {
+      const shift = Math.sign(t.z) * 80;
+      advanceScrollZ(shift);
+      bodyRef.current.setTranslation({ x: t.x, y: t.y + 0.25, z: t.z - shift }, true);
+    }
+
+    // 20Hz pose sync to PartyServer
+    const now = performance.now();
+    if (now - lastNetSendRef.current > 50 && socketRef.current?.readyState === WebSocket.OPEN) {
+      lastNetSendRef.current = now;
+      const msg: NetMessage = {
+        type: 'pose',
+        id: socketRef.current.id,
+        p: [Number(t.x.toFixed(2)), Number(t.y.toFixed(2)), Number(t.z.toFixed(2))],
+        ry: Number(state.camera.rotation.y.toFixed(2)),
+      };
+      socketRef.current.send(JSON.stringify(msg));
+    }
+  });
+
+  return (
+    <>
+      {/* Local Physics-Driven Ecctrl Controller when in PLAY (6) mode */}
+      {tool === 'play' && (
+        <Ecctrl
+          ref={bodyRef as never}
+          position={spawnPoint}
+          capsuleHalfHeight={0.5}
+          capsuleRadius={0.35}
+          maxVelLimit={11}
+          sprintMult={2.1}
+          jumpVel={6.8}
+          camInitDis={-6.5}
+          camMinDis={-2.5}
+          camMaxDis={-16}
+        >
+          <mesh position={[0, 0, 0]}>
+            <capsuleGeometry args={[0.35, 0.9, 4, 8]} />
+            <meshLambertMaterial color="#e8eceb" />
+          </mesh>
+          <mesh position={[0, 0.42, 0.32]}>
+            <boxGeometry args={[0.4, 0.14, 0.16]} />
+            <meshBasicMaterial color="#ff6b2b" />
+          </mesh>
+        </Ecctrl>
+      )}
+
+      {/* Remote 1–8 Co-op Peers (rendered in both Edit and Play modes) */}
+      {peers.map((entity) => (
+        <RemotePeerAvatar key={entity.id()} entity={entity} />
+      ))}
+    </>
+  );
+}
+9. Zero-Slop WebGL HUD (@react-three/uikit): src/ui/Hud.tsx
+Tsx
+import React, { useEffect } from 'react';
+import { Container, Fullscreen, Input, Text } from '@react-three/uikit';
+import { type EditorTool, useEditorStore } from '../ecs/world';
+import type { MapTopology, ZoneCode } from '../../server/map-room';
+
+const MODES: { id: MapTopology; label: string }[] = [
+  { id: 'ring', label: 'RING' },
+  { id: 'straight', label: 'LINE' },
+  { id: 'flat', label: 'FLAT' },
+];
+
+const TOOLS: { id: EditorTool; label: string; key: string }[] = [
+  { id: 'view', label: 'CAM', key: '1' },
+  { id: 'raise', label: '+MNT', key: '2' },
+  { id: 'lower', label: '-VAL', key: '3' },
+  { id: 'road', label: 'ROAD', key: '4' },
+  { id: 'zone', label: 'ZONE', key: '5' },
+  { id: 'play', label: 'PLAY', key: '6' },
+];
+
+const ZONES: ZoneCode[] = ['KHR3', 'KHR3-C12', 'SHAFT', 'BUNKER'];
+
+export function Hud() {
+  const seed = useEditorStore((s) => s.seed);
+  const mode = useEditorStore((s) => s.mode);
+  const tool = useEditorStore((s) => s.tool);
+  const zonePreset = useEditorStore((s) => s.zonePreset);
+  const brushRadius = useEditorStore((s) => s.brushRadius);
+  const peerCount = useEditorStore((s) => s.peerCount);
+
+  const setSeed = useEditorStore((s) => s.setSeed);
+  const rerollSeed = useEditorStore((s) => s.rerollSeed);
+  const setMode = useEditorStore((s) => s.setMode);
+  const setTool = useEditorStore((s) => s.setTool);
+  const setZonePreset = useEditorStore((s) => s.setZonePreset);
+  const stepBrushRadius = useEditorStore((s) => s.stepBrushRadius);
+
+  // Keyboard-first workflow: 1-6 tools, [ ] brush size, Tab cycle zone, R reroll seed
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT') return;
+      const matched = TOOLS.find((t) => t.key === e.key);
+      if (matched) {
+        setTool(matched.id);
+        return;
+      }
+      if (e.key === '[') stepBrushRadius(-2);
+      if (e.key === ']') stepBrushRadius(2);
+      if (e.key === 'r' || e.key === 'R') rerollSeed();
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const next = ZONES[(ZONES.indexOf(zonePreset) + 1) % ZONES.length];
+        setZonePreset(next);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setTool, stepBrushRadius, rerollSeed, zonePreset, setZonePreset]);
+
+  return (
+    <Fullscreen
+      flexDirection="column"
+      alignItems="center"
+      justifyContent="flex-start"
+      padding={10}
+      gap={6}
+      pointerEvents="none"
+    >
+      {/* Single Minimal Console Bar — Zero Clutter */}
+      <Container
+        flexDirection="row"
+        alignItems="center"
+        gap={8}
+        paddingX={10}
+        paddingY={5}
+        backgroundColor="#0d1116"
+        backgroundOpacity={0.82}
+        borderRadius={3}
+        borderWidth={1}
+        borderColor="#2d3944"
+        pointerEvents="auto"
+      >
+        {/* 8-Char Seed Input (auto-corrects 0 -> O) */}
+        <Input
+          value={seed}
+          onValueChange={(v) => setSeed(v)}
+          width={86}
+          height={22}
+          paddingX={6}
+          backgroundColor="#171f27"
+          color="#f2c94c"
+          fontSize={12}
+          borderRadius={2}
+        />
+
+        <Container
+          paddingX={6}
+          paddingY={3}
+          backgroundColor="#1b242e"
+          hover={{ backgroundColor: '#2c3947' }}
+          borderRadius={2}
+          onClick={() => rerollSeed()}
+        >
+          <Text fontSize={11} color="#a9b9c8">RND</Text>
+        </Container>
+
+        <Container width={1} height={16} backgroundColor="#2d3944" />
+
+        {/* Map Topology: RING / LINE / FLAT */}
+        <Container flexDirection="row" gap={3}>
+          {MODES.map((m) => (
+            <Container
+              key={m.id}
+              paddingX={7}
+              paddingY={3}
+              borderRadius={2}
+              backgroundColor={mode === m.id ? '#d96b27' : '#171f27'}
+              hover={{ backgroundColor: mode === m.id ? '#e87833' : '#25313e' }}
+              onClick={() => setMode(m.id)}
+            >
+              <Text fontSize={11} color={mode === m.id ? '#ffffff' : '#96a8b8'}>
+                {m.label}
+              </Text>
+            </Container>
+          ))}
+        </Container>
+
+        <Container width={1} height={16} backgroundColor="#2d3944" />
+
+        {/* Core Tools */}
+        <Container flexDirection="row" gap={3}>
+          {TOOLS.map((t) => (
+            <Container
+              key={t.id}
+              paddingX={7}
+              paddingY={3}
+              borderRadius={2}
+              backgroundColor={tool === t.id ? '#36a67e' : '#171f27'}
+              hover={{ backgroundColor: tool === t.id ? '#42b88d' : '#25313e' }}
+              onClick={() => setTool(t.id)}
+            >
+              <Text fontSize={11} color={tool === t.id ? '#09120e' : '#b2c0cc'}>
+                {t.key}:{t.label}
+              </Text>
+            </Container>
+          ))}
+        </Container>
+
+        <Container width={1} height={16} backgroundColor="#2d3944" />
+
+        {/* Live Brush Size & Co-op Peer Indicator */}
+        {(tool === 'raise' || tool === 'lower') && (
+          <Text fontSize={11} color="#f2c94c">R{brushRadius}</Text>
+        )}
+        <Text fontSize={11} color="#4ce0b3">{peerCount}/8</Text>
+      </Container>
+
+      {/* Contextual Sub-Strip ONLY when ZONE tool is active */}
+      {tool === 'zone' && (
+        <Container
+          flexDirection="row"
+          gap={4}
+          paddingX={8}
+          paddingY={4}
+          backgroundColor="#0d1116"
+          backgroundOpacity={0.82}
+          borderRadius={3}
+          borderWidth={1}
+          borderColor="#2d3944"
+          pointerEvents="auto"
+        >
+          {ZONES.map((z) => (
+            <Container
+              key={z}
+              paddingX={8}
+              paddingY={3}
+              borderRadius={2}
+              backgroundColor={zonePreset === z ? '#e59f24' : '#171f27'}
+              onClick={() => setZonePreset(z)}
+            >
+              <Text fontSize={11} color={zonePreset === z ? '#0d1116' : '#aebcc9'}>
+                {z}
+              </Text>
+            </Container>
+          ))}
+        </Container>
+      )}
+    </Fullscreen>
+  );
+}
+10. Application Root: src/App.tsx & src/main.tsx
+Tsx
+// src/App.tsx
+import React, { Suspense, useCallback, useState } from 'react';
+import { Canvas } from '@react-three/fiber';
+import { KeyboardControls, OrbitControls } from '@react-three/drei';
+import { Physics } from '@react-three/rapier';
+import { WorldProvider } from 'koota/react';
+import { ecsWorld, useEditorStore } from './ecs/world';
+import { usePartySync } from './net/usePartySync';
+import { TerrainSystem } from './scene/TerrainSystem';
+import { PlayerRig } from './scene/PlayerRig';
+import { Hud } from './ui/Hud';
+
+const KEYBOARD_MAP = [
+  { name: 'forward', keys: ['ArrowUp', 'KeyW'] },
+  { name: 'backward', keys: ['ArrowDown', 'KeyS'] },
+  { name: 'leftward', keys: ['ArrowLeft', 'KeyA'] },
+  { name: 'rightward', keys: ['ArrowRight', 'KeyD'] },
+  { name: 'jump', keys: ['Space'] },
+  { name: 'run', keys: ['ShiftLeft', 'ShiftRight'] },
+];
+
+function Scene() {
+  const tool = useEditorStore((s) => s.tool);
+  const [orbitEnabled, setOrbitEnabled] = useState(true);
+  const [spawnPoint, setSpawnPoint] = useState<[number, number, number]>([0, 12, 0]);
+  const socketRef = usePartySync('kolmogorov-main');
+
+  const handleSpawnReady = useCallback((sp: [number, number, number]) => {
+    setSpawnPoint(sp);
+  }, []);
+
+  return (
+    <>
+      <color attach="background" args={['#88a8bd']} />
+      <fog attach="fog" args={['#88a8bd', 95, 295]} />
+
+      <hemisphereLight args={['#a9c8dc', '#4b453a', 0.85]} />
+      <directionalLight position={[120, 160, 80]} intensity={1.35} color="#fff1d6" />
+
+      <Suspense fallback={null}>
+        <Physics gravity={[0, -22, 0]}>
+          <TerrainSystem
+            onSpawnReady={handleSpawnReady}
+            setOrbitEnabled={setOrbitEnabled}
+          />
+          <PlayerRig spawnPoint={spawnPoint} socketRef={socketRef} />
+        </Physics>
+      </Suspense>
+
+      {tool !== 'play' && (
+        <OrbitControls
+          makeDefault
+          enabled={orbitEnabled}
+          maxPolarAngle={Math.PI * 0.47}
+          minDistance={12}
+          maxDistance={260}
+        />
+      )}
+
+      <Hud />
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <WorldProvider world={ecsWorld}>
+      <KeyboardControls map={KEYBOARD_MAP}>
+        <div style={{ width: '100vw', height: '100vh', margin: 0, overflow: 'hidden' }}>
+          <Canvas
+            dpr={[1, 2]}
+            gl={{ antialias: true, powerPreference: 'high-performance' }}
+            camera={{ fov: 52, near: 0.2, far: 600, position: [0, 95, 135] }}
+          >
+            <Scene />
+          </Canvas>
+        </div>
+      </KeyboardControls>
+    </WorldProvider>
+  );
+}
+Tsx
+// src/main.tsx
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+
+createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+Run Locally (Client + 1–8 Co-op PartyServer)
+Bash
+npm install
+# Terminal 1: Start Cloudflare Durable Object PartyServer locally on :8787
+npm run server:dev
+# Terminal 2: Start Full-Resolution R3F App
+npm run dev
+Controls: 1 Camera Orbit · 2 Raise Mountain · 3 Carve Valley · 4 Drag Road Spline Nodes · 5 Stamp Zone (Tab cycles KHR3, KHR3-C12, SHAFT, BUNKER) · 6 Drop Ecctrl onto the Rapier WASM heightfield (WASD + Shift + Space) · [ / ] Brush Size · R Reroll 8-char Seed (0 → O auto-corrected).
+Sources
+github.com
+deepwiki.com
+github.com
+tistory.com
+github.com
+npmjs.com
+skillsdirectory.com
+npmjs.com

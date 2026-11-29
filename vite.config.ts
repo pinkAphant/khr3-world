@@ -1,22 +1,30 @@
 import { defineConfig } from "vite";
-import * as path from "node:path";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
-    publicDir: false,
-    build: {
-        minify: false,
-        sourcemap: true,
-        target: "es2022",
-        emptyOutDir: true,
-        lib: {
-            formats: ["es"],
-            entry: {
-                index: "src/index.ts",
-            },
-            fileName: (_format, entryName) => `${entryName}.js`,
-        },
-        rollupOptions: {
-            external: (id) => !id.startsWith(".") && !path.isAbsolute(id),
-        },
-    },
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    dedupe: [
+      "react",
+      "react-dom",
+      "three",
+      "@react-three/fiber",
+      "@react-three/rapier",
+      "@dimforge/rapier3d-compat",
+      "koota",
+      "zustand",
+    ],
+  },
+  server: {
+    host: "0.0.0.0",
+    port: 3000,
+    allowedHosts: true,
+    hmr: false,
+  },
+  build: {
+    target: "es2022",
+    sourcemap: true,
+    emptyOutDir: true,
+  },
 });
