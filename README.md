@@ -14,5 +14,7 @@ Bare repo for **Gemini 4 Carbon (High) / Deep Thinker + Google Search AI Mode + 
 - `docs/stack-contracts/` — Exact API references of the existing published stack so Cloud Gemini knows every existing primitive without reinventing them:
   - [`docs/stack-contracts/ecctrl-api.md`](./docs/stack-contracts/ecctrl-api.md) (`@pinkaphant/ecctrl@2.0.4-beta.6`)
   - [`docs/stack-contracts/khr3-core-api.md`](./docs/stack-contracts/khr3-core-api.md) (`@khr3/core@0.2.17`)
+  - [`docs/stack-contracts/khr3-roads-api.md`](./docs/stack-contracts/khr3-roads-api.md) (`@khr3/roads@0.1.1` — `growRoad`, `makeTerrain`, `sampleRapierHeightfield`, `frontage`)
   - [`docs/stack-contracts/khr3-c12-api.md`](./docs/stack-contracts/khr3-c12-api.md) (`@khr3/c12@0.4.0` — `RoadLike`, `planSettlement`, cyclotomic $\mathbb{Z}[1/2, \sqrt{3}]$ sockets)
   - [`docs/stack-contracts/kolmo-api.md`](./docs/stack-contracts/kolmo-api.md) (`@pinkaphant/kolmo@0.8.0` — Koota ECS traits & replay)
+  - [`docs/stack-contracts/threejs-khr-flight-readme.md`](./docs/stack-contracts/threejs-khr-flight-readme.md) (`threejs-khr-flight` — KHR Hangar 4-mode workbench pattern)
