@@ -10,6 +10,7 @@ import {
   LAKE_WATER_LEVEL,
   OASIS_WATER_LEVEL,
 } from "./kolmogorov";
+import { buildPlanetoidMesh, getPlanetoidSpecs } from "./planetoids";
 import { evaluateTrochoidalWave, sampleSubmersionDepth } from "./water";
 
 test("4,500m island is deterministic, high-resolution (~596k verts), and C1-continuous across chunk seams", () => {
@@ -108,26 +109,71 @@ test("Island SE cove berth and open-sea channel have deep submerged bathymetry f
   );
 });
 
-test("Infinite highway streaming preserves deterministic chunk heights across sliding activeChunkZ windows", () => {
+test("Infinite highway streaming preserves deterministic chunk heights, grades C12 villages flush, and spawns zero fake BUNKER boxes", () => {
   const win0 = buildKolmogorovWorld("K7M9P2QR", "highway", [], 0);
   const win1 = buildKolmogorovWorld("K7M9P2QR", "highway", [], 1);
+
+  assert.equal(win0.zones.length, 0, "Highway must not spawn fake BUNKER placeholder boxes");
+  assert.ok(win0.c12Batches.length > 0, "Highway must plan C12 roadside village batches");
 
   const c0 = win0.chunks.find((c) => c.cx === 0 && c.cz === 1)!;
   const c1 = win1.chunks.find((c) => c.cx === 0 && c.cz === 1)!;
   const mid = Math.floor(CHUNK_SEGMENTS / 2);
   assert.ok(Math.abs(c0.heights[mid * CHUNK_VERTS + mid] - c1.heights[mid * CHUNK_VERTS + mid]) < 1e-4);
+
+  // Verify every C12 foundation in chunk 0 sits flush with graded terrain (zero floating or buried buildings!)
+  const foundBatch = win0.c12Batches.find((b) => b.kind === "FoundationSquare");
+  assert.ok(foundBatch && foundBatch.count > 0, "Expected FoundationSquare instances in highway village");
+  for (let i = 0; i < foundBatch!.count; i++) {
+    const o = i * 16;
+    const fx = foundBatch!.matrices[o + 12];
+    const fy = foundBatch!.matrices[o + 13];
+    const fz = foundBatch!.matrices[o + 14];
+    const groundH = win0.sampleSeabedOrGround(fx, fz);
+    assert.ok(
+      Math.abs(fy - groundH) < 0.35,
+      `C12 foundation at (${fx.toFixed(1)}, ${fz.toFixed(1)}) floated/sank: fy=${fy.toFixed(2)} vs ground=${groundH.toFixed(2)}`,
+    );
+  }
 });
 
-test("Road ribbon geometry generates upward (+Y) triangle normals and C12 stamps instanced batches", () => {
+test("Road ribbon geometry generates upward (+Y) 5-vertex crowned normals and C12 builds dual intersecting avenues", () => {
   const c12World = buildKolmogorovWorld("K7M9P2QR", "c12", [
     { t: "zone", id: "test-c12", code: "C12", x: -120, z: -120, rot: 0, r: 12, yawStep: 5, storeys: 4 },
   ]);
   assert.ok(c12World.c12Batches.length > 0, "Expected C12 instanced batches");
+  assert.ok(c12World.roadSamples.length > 10, "Expected primary N-S road samples");
+  assert.ok(c12World.secondaryRoadSamples.length > 10, "Expected secondary E-W cross-avenue samples");
 
   const geo = buildRoadRibbonGeometry(c12World.roadSamples, c12World.roadHalfWidth, false);
   const normals = geo.getAttribute("normal");
-  assert.ok(normals.count > 4);
+  assert.ok(normals.count > 10);
   assert.ok(normals.getY(0) > 0.95, `Expected upward +Y normal, got ${normals.getY(0)}`);
+  assert.ok(normals.getY(2) > 0.99, `Expected crown +Y normal, got ${normals.getY(2)}`);
+  geo.dispose();
+});
+
+test("Planetoid Cube-Sphere generates >110,000 crack-free triangles with smooth spherical normals and ocean bathymetry", () => {
+  const specs = getPlanetoidSpecs("K7M9P2QR");
+  const terra = buildPlanetoidMesh("K7M9P2QR", specs[0]);
+
+  const idxCount = terra.geometry.getIndex()!.count;
+  const triCount = idxCount / 3;
+  assert.ok(triCount >= 110000, `Expected >=110,000 triangles on Alpha-Terra, got ${triCount}`);
+
+  const normals = terra.geometry.getAttribute("normal");
+  assert.ok(normals.count > 55000);
+  for (let i = 0; i < normals.count; i += 257) {
+    const len = Math.hypot(normals.getX(i), normals.getY(i), normals.getZ(i));
+    assert.ok(Math.abs(len - 1.0) < 1e-3, `Invalid planet normal length ${len} at vertex ${i}`);
+  }
+
+  assert.ok(terra.oceanGeometry, "Expected high-res Cube-Sphere oceanGeometry on Alpha-Terra");
+  const bedAlt = terra.oceanGeometry!.getAttribute("aBedAlt");
+  assert.ok(bedAlt && bedAlt.count > 35000, "Expected aBedAlt bathymetry attribute on spherical ocean");
+
+  terra.geometry.dispose();
+  terra.oceanGeometry?.dispose();
 });
 
 test("4-cascade Trochoidal waves maintain non-intersecting Jacobian > 0 and accurate submersion depth", () => {

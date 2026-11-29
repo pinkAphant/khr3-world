@@ -229,25 +229,23 @@ export function TerrainSystem({
   const oceanGeo = useMemo(() => {
     if (!hasOcean) return null;
     const isIsland = mode === "island";
-    const halfSpan = isIsland ? 14500 : 2600;
-    const segs = isIsland ? 256 : 160;
+    const halfSpan = isIsland ? 14500 : 3200;
+    const segs = isIsland ? 256 : 220;
+    const focusX = mode === "c12" ? -160 : 0;
+    const focusZ = mode === "c12" ? -160 : 0;
     const g = new THREE.PlaneGeometry(halfSpan * 2, halfSpan * 2, segs, segs);
     g.rotateX(-Math.PI * 0.5);
     const pos = g.attributes.position as THREE.BufferAttribute;
     const seabed = new Float32Array(pos.count);
 
     for (let i = 0; i < pos.count; i++) {
-      let wx = pos.getX(i);
-      let wz = pos.getZ(i);
-      if (isIsland) {
-        // Concentrate ~70% of ocean vertices within [-2900m, +2900m] around the 4,500m island coast,
-        // while stretching outer rings smoothly out to a seamless 29km horizon!
-        const ux = wx / halfSpan;
-        const uz = wz / halfSpan;
-        wx = halfSpan * ux * (0.21 + 0.79 * ux * ux);
-        wz = halfSpan * uz * (0.21 + 0.79 * uz * uz);
-        pos.setXYZ(i, wx, 0, wz);
-      }
+      const ux = pos.getX(i) / halfSpan;
+      const uz = pos.getZ(i) / halfSpan;
+      // Concentrate ocean vertices tightly around the shoreline (~3-6m spacing) while spanning to the horizon
+      const warpLinear = isIsland ? 0.21 : 0.19;
+      const wx = focusX + halfSpan * ux * (warpLinear + (1 - warpLinear) * ux * ux);
+      const wz = focusZ + halfSpan * uz * (warpLinear + (1 - warpLinear) * uz * uz);
+      pos.setXYZ(i, wx, 0, wz);
       seabed[i] = built.sampleSeabedOrGround(wx, wz);
     }
     pos.needsUpdate = true;
@@ -265,9 +263,20 @@ export function TerrainSystem({
     [built.roadSamples, built.roadHalfWidth, built.roadClosed],
   );
 
+  const secondaryRoadGeo = useMemo(
+    () =>
+      built.secondaryRoadSamples.length >= 2
+        ? buildRoadRibbonGeometry(built.secondaryRoadSamples, SIDE_METRES, false)
+        : null,
+    [built.secondaryRoadSamples],
+  );
+
   useEffect(() => {
-    return () => roadGeo.dispose();
-  }, [roadGeo]);
+    return () => {
+      roadGeo.dispose();
+      secondaryRoadGeo?.dispose();
+    };
+  }, [roadGeo, secondaryRoadGeo]);
 
   // SimReady Khronos `.glb` Export via `@khr3/core` `exportKhrGlb`
   useEffect(() => {
@@ -337,7 +346,7 @@ export function TerrainSystem({
     );
   }, [exportGlbNonce, mode, seed, built.chunks, built.roadSamples.length, roadGeo]);
 
-  const fogHex = mode === "highway" ? "#d4a47c" : "#b9d3ea";
+  const fogHex = mode === "highway" ? "#cfe2f5" : "#bdd6ec";
 
   useEffect(() => {
     const activeRadius =
@@ -351,8 +360,8 @@ export function TerrainSystem({
       tool === "zone" && zonePreset === "C12" ? 1.0 : 0.0;
     terrainMat.uniforms.uAridBlend.value = mode === "highway" ? 1.0 : 0.0;
 
-    const fogNear = mode === "island" ? 3200.0 : 760.0;
-    const fogFar = mode === "island" ? 11800.0 : 2400.0;
+    const fogNear = mode === "island" ? 3200.0 : 1150.0;
+    const fogFar = mode === "island" ? 11800.0 : 3600.0;
     terrainMat.uniforms.uFogNear.value = fogNear;
     terrainMat.uniforms.uFogFar.value = fogFar;
     oceanMat.uniforms.uFogNear.value = fogNear;
@@ -497,10 +506,24 @@ export function TerrainSystem({
 
       {/* Road / Racetrack / Infinite Highway Spline Ribbon (when present) */}
       {built.roadSamples.length >= 2 && (
-        <mesh geometry={roadGeo} raycast={() => null} receiveShadow>
+        <mesh geometry={roadGeo} raycast={NOOP_RAYCAST} receiveShadow>
           <meshStandardMaterial
             map={mode === "racetrack" ? trackTex : roadTex}
-            roughness={0.86}
+            roughness={0.84}
+            metalness={0.05}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+        </mesh>
+      )}
+
+      {/* Secondary Cross-Avenue Spline Ribbon in C12 Settlement Mode */}
+      {secondaryRoadGeo && (
+        <mesh geometry={secondaryRoadGeo} raycast={NOOP_RAYCAST} receiveShadow>
+          <meshStandardMaterial
+            map={roadTex}
+            roughness={0.84}
             metalness={0.05}
             polygonOffset
             polygonOffsetFactor={-1}

@@ -84,7 +84,7 @@ function AtmosphericSkyDome() {
           void main() {
             vec3 d = normalize(vDir);
             float h = clamp(d.y, 0.0, 1.0);
-            vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.62));
+            vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.38));
 
             float sunAmt = max(dot(d, uSunDir), 0.0);
             vec3 mieGlow = vec3(1.0, 0.92, 0.76) * (pow(sunAmt, 12.0) * 0.24 + pow(sunAmt, 240.0) * 0.85);
@@ -99,11 +99,11 @@ function AtmosphericSkyDome() {
 
   useEffect(() => {
     if (mode === "highway") {
-      skyMat.uniforms.uHorizonColor.value.set("#d4a47c");
-      skyMat.uniforms.uZenithColor.value.set("#4a6fa1");
+      skyMat.uniforms.uHorizonColor.value.set("#cfe2f5");
+      skyMat.uniforms.uZenithColor.value.set("#1854a2");
     } else {
-      skyMat.uniforms.uHorizonColor.value.set("#b9d3ea");
-      skyMat.uniforms.uZenithColor.value.set("#2b629e");
+      skyMat.uniforms.uHorizonColor.value.set("#bdd6ec");
+      skyMat.uniforms.uZenithColor.value.set("#235c9c");
     }
   }, [mode, skyMat]);
 
@@ -144,17 +144,17 @@ function SceneAtmosphere() {
   useEffect(() => {
     const bgHex =
       mode === "planet"
-        ? "#060a14"
+        ? "#03060e"
         : mode === "highway"
-          ? "#d4a47c"
-          : "#b9d3ea";
+          ? "#cfe2f5"
+          : "#bdd6ec";
     scene.background = new THREE.Color(bgHex);
     scene.fog =
       mode === "planet"
-        ? new THREE.Fog("#060a14", 420, 1400)
+        ? null
         : mode === "island"
           ? new THREE.Fog(bgHex, 3200, 11800)
-          : new THREE.Fog(bgHex, 760, 2400);
+          : new THREE.Fog(bgHex, 1150, 3600);
   }, [mode, scene]);
 
   return null;
@@ -234,17 +234,17 @@ function TopologyCameraFramer({
 
     animActiveRef.current = false;
     if (mode === "highway") {
-      camera.position.set(145, 78, -95);
-      orbitRef.current?.target.set(0, 12, 180);
+      camera.position.set(44, 24, -46);
+      orbitRef.current?.target.set(6, 12, 165);
     } else if (mode === "racetrack") {
-      camera.position.set(275, 185, 295);
-      orbitRef.current?.target.set(0, 12, 0);
+      camera.position.set(255, 148, 275);
+      orbitRef.current?.target.set(0, 10, 0);
     } else if (mode === "c12") {
-      camera.position.set(-15, 105, 45);
-      orbitRef.current?.target.set(-160, 10, -140);
+      camera.position.set(-42, 74, 34);
+      orbitRef.current?.target.set(-160, 12, -138);
     } else if (mode === "planet") {
-      camera.position.set(128, 86, 152);
-      orbitRef.current?.target.set(18, 6, 12);
+      camera.position.set(-105, 72, 345);
+      orbitRef.current?.target.set(0, 4, 16);
     }
     orbitRef.current?.update();
     invalidate();
