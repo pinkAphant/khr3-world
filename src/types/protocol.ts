@@ -1,11 +1,22 @@
 export type MapTopology = "island" | "highway" | "racetrack" | "c12" | "planet";
 export type ZoneCode = "C12" | "KHR3-C12" | "KHR3" | "SHAFT" | "BUNKER";
-export type ShaderStyle = "dcps2" | "hd";
 
 export type MapOp =
   | { id: string; t: "sculpt"; x: number; z: number; r: number; d: number }
   | { id: string; t: "road"; i: number; x: number; z: number }
-  | { id: string; t: "zone"; code: ZoneCode; x: number; z: number; rot: number; r: number }
+  | {
+      id: string;
+      t: "zone";
+      code: ZoneCode;
+      x: number;
+      z: number;
+      rot: number;
+      r: number;
+      yawStep?: number;
+      w?: number;
+      dCells?: number;
+      storeys?: number;
+    }
   | { id: string; t: "undo"; targetOpId: string }
   | { id: string; t: "reset"; seed: string; mode: MapTopology };
 

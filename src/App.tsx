@@ -1,23 +1,132 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
+import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { PhysicsWorld } from "@khr3/core";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import { WorldProvider } from "koota/react";
 import { detectSoftwareGl } from "./core/glCapabilities";
-import { evaluateMultiPlanetGravity, getPlanetoidSpecs, type PlanetoidSpec } from "./core/planetoids";
+import { ISLAND_CAMERA_PRESETS, type IslandFocusId } from "./core/kolmogorov";
+import {
+  evaluateMultiPlanetGravity,
+  getPlanetoidSpecs,
+  type PlanetoidSpec,
+} from "./core/planetoids";
 import { ecsWorld, useEditorStore } from "./ecs/world";
 import { usePartySync } from "./net/usePartySync";
 import { PlanetSystem } from "./scene/PlanetSystem";
 import { PlayerRig } from "./scene/PlayerRig";
 import { TerrainSystem } from "./scene/TerrainSystem";
+import { SUN_DIRECTION } from "./shaders/dcps2Terrain";
 import { ControlDock } from "./ui/ControlDock";
 
 const IS_SOFTWARE_GL = detectSoftwareGl();
 
-/** Procedural PMREM studio environment reflection + background/fog horizon sync */
+/** Yields post-draw compositor breathing room on software-WebGL while keeping play mode live */
+function SoftwareFramePacer() {
+  const tool = useEditorStore((s) => s.tool);
+  const invalidate = useThree((s) => s.invalidate);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    invalidate();
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, [tool, invalidate]);
+
+  useFrame(() => {
+    if (tool !== "play") return;
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    // Schedule AFTER current synchronous gl.render() completes so compositor is never starved
+    rafRef.current = requestAnimationFrame(() => {
+      timerRef.current = setTimeout(() => invalidate(), 90);
+    });
+  });
+
+  return null;
+}
+
+/** Procedural Rayleigh/Mie Sky Dome synced with horizon fog & sun direction */
+function AtmosphericSkyDome() {
+  const mode = useEditorStore((s) => s.mode);
+  const { camera } = useThree();
+  const meshRef = useRef<THREE.Mesh>(null);
+
+  const skyMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: {
+          uSunDir: { value: SUN_DIRECTION.clone() },
+          uHorizonColor: { value: new THREE.Color("#b9d3ea") },
+          uZenithColor: { value: new THREE.Color("#2b629e") },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uSunDir;
+          uniform vec3 uHorizonColor;
+          uniform vec3 uZenithColor;
+          varying vec3 vDir;
+
+          void main() {
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.62));
+
+            float sunAmt = max(dot(d, uSunDir), 0.0);
+            vec3 mieGlow = vec3(1.0, 0.92, 0.76) * (pow(sunAmt, 12.0) * 0.24 + pow(sunAmt, 240.0) * 0.85);
+            sky += mieGlow * smoothstep(-0.05, 0.15, d.y);
+
+            gl_FragColor = vec4(sky, 1.0);
+          }
+        `,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (mode === "highway") {
+      skyMat.uniforms.uHorizonColor.value.set("#d4a47c");
+      skyMat.uniforms.uZenithColor.value.set("#4a6fa1");
+    } else {
+      skyMat.uniforms.uHorizonColor.value.set("#b9d3ea");
+      skyMat.uniforms.uZenithColor.value.set("#2b629e");
+    }
+  }, [mode, skyMat]);
+
+  useEffect(() => {
+    return () => skyMat.dispose();
+  }, [skyMat]);
+
+  useFrame(() => {
+    if (meshRef.current) {
+      meshRef.current.position.copy(camera.position);
+    }
+  });
+
+  if (mode === "planet") return null;
+
+  return (
+    <mesh ref={meshRef} material={skyMat} renderOrder={-10} frustumCulled={false} raycast={() => null}>
+      <sphereGeometry args={[20000, 32, 20]} />
+    </mesh>
+  );
+}
+
+/** Procedural PMREM studio environment reflection + clean long-horizon aerial fog */
 function SceneAtmosphere() {
   const mode = useEditorStore((s) => s.mode);
   const { gl, scene } = useThree();
@@ -35,24 +144,135 @@ function SceneAtmosphere() {
   useEffect(() => {
     const bgHex =
       mode === "planet"
-        ? "#070b14"
+        ? "#060a14"
         : mode === "highway"
-          ? "#c99a74"
-          : "#88a8bd";
+          ? "#d4a47c"
+          : "#b9d3ea";
     scene.background = new THREE.Color(bgHex);
     scene.fog =
       mode === "planet"
-        ? new THREE.Fog("#070b14", 140, 420)
-        : new THREE.Fog(bgHex, 105, 310);
+        ? new THREE.Fog("#060a14", 420, 1400)
+        : mode === "island"
+          ? new THREE.Fog(bgHex, 3200, 11800)
+          : new THREE.Fog(bgHex, 760, 2400);
   }, [mode, scene]);
 
   return null;
 }
 
-/**
- * Installs a single stable closure into `@pinkaphant/ecctrl/gravity`'s `useCustomGravity`
- * store while `<PhysicsWorld gravity={[0, 0, 0]}>` prevents double-application.
- */
+/** Smoothly frames camera across topologies and 4,500m Island Biome Landmarks */
+function TopologyCameraFramer({
+  orbitRef,
+}: {
+  orbitRef: React.RefObject<OrbitControlsImpl | null>;
+}) {
+  const mode = useEditorStore((s) => s.mode);
+  const tool = useEditorStore((s) => s.tool);
+  const islandFocus = useEditorStore((s) => s.islandFocus);
+  const focusNonce = useEditorStore((s) => s.focusNonce);
+  const { camera, invalidate } = useThree();
+
+  const prevModeRef = useRef<string>("");
+  const prevNonceRef = useRef<number>(-1);
+  const animActiveRef = useRef(false);
+  const goalPosRef = useRef(new THREE.Vector3(2380, 1420, 2860));
+  const goalTargetRef = useRef(new THREE.Vector3(-60, 125, -80));
+
+  // Support optional ?focus=lake|oasis|desert|mountain|snow|overview deep-link on initial load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const qFocus = params.get("focus") as IslandFocusId | null;
+    if (qFocus && qFocus in ISLAND_CAMERA_PRESETS) {
+      useEditorStore.getState().setIslandFocus(qFocus);
+    }
+  }, []);
+
+  // Cancel scripted glide immediately when user manually drags/zooms OrbitControls
+  useEffect(() => {
+    const ctrl = orbitRef.current;
+    if (!ctrl) return;
+    const onStart = () => {
+      animActiveRef.current = false;
+    };
+    ctrl.addEventListener("start", onStart);
+    return () => {
+      ctrl.removeEventListener("start", onStart);
+    };
+  }, [orbitRef]);
+
+  useEffect(() => {
+    if (tool === "play") {
+      animActiveRef.current = false;
+      return;
+    }
+
+    const modeChanged = prevModeRef.current !== mode;
+    const focusChanged = prevNonceRef.current !== focusNonce;
+    if (!modeChanged && !focusChanged) return;
+
+    const isFirstMount = prevModeRef.current === "";
+    prevModeRef.current = mode;
+    prevNonceRef.current = focusNonce;
+
+    if (mode === "island") {
+      const preset = ISLAND_CAMERA_PRESETS[islandFocus] ?? ISLAND_CAMERA_PRESETS.overview;
+      goalPosRef.current.set(...preset.pos);
+      goalTargetRef.current.set(...preset.target);
+
+      if (isFirstMount || modeChanged || IS_SOFTWARE_GL) {
+        camera.position.copy(goalPosRef.current);
+        orbitRef.current?.target.copy(goalTargetRef.current);
+        orbitRef.current?.update();
+        animActiveRef.current = false;
+        invalidate();
+      } else {
+        animActiveRef.current = true;
+        invalidate();
+      }
+      return;
+    }
+
+    animActiveRef.current = false;
+    if (mode === "highway") {
+      camera.position.set(145, 78, -95);
+      orbitRef.current?.target.set(0, 12, 180);
+    } else if (mode === "racetrack") {
+      camera.position.set(275, 185, 295);
+      orbitRef.current?.target.set(0, 12, 0);
+    } else if (mode === "c12") {
+      camera.position.set(-15, 105, 45);
+      orbitRef.current?.target.set(-160, 10, -140);
+    } else if (mode === "planet") {
+      camera.position.set(128, 86, 152);
+      orbitRef.current?.target.set(18, 6, 12);
+    }
+    orbitRef.current?.update();
+    invalidate();
+  }, [mode, tool, islandFocus, focusNonce, camera, orbitRef, invalidate]);
+
+  useFrame((_, dt) => {
+    if (!animActiveRef.current || !orbitRef.current || tool === "play") return;
+    const clampedDt = Math.min(dt, 0.05);
+    const alpha = 1 - Math.exp(-6.5 * clampedDt);
+    camera.position.lerp(goalPosRef.current, alpha);
+    orbitRef.current.target.lerp(goalTargetRef.current, alpha);
+    orbitRef.current.update();
+    invalidate();
+
+    if (
+      camera.position.distanceToSquared(goalPosRef.current) < 4.0 &&
+      orbitRef.current.target.distanceToSquared(goalTargetRef.current) < 1.0
+    ) {
+      camera.position.copy(goalPosRef.current);
+      orbitRef.current.target.copy(goalTargetRef.current);
+      orbitRef.current.update();
+      animActiveRef.current = false;
+    }
+  });
+
+  return null;
+}
+
 function CustomGravityBridge() {
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
@@ -83,8 +303,13 @@ export function App() {
   const netRef = usePartySync();
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
+  const orbitRef = useRef<OrbitControlsImpl>(null);
 
-  const [spawnPoint, setSpawnPoint] = useState<[number, number, number]>([0, 6, 0]);
+  const [spawnPoint, setSpawnPoint] = useState<[number, number, number]>([680, 42, 420]);
+  const [boatSpawn, setBoatSpawn] = useState<{
+    pos: [number, number, number];
+    rotY: number;
+  } | null>(null);
   const [portalPose, setPortalPose] = useState<{
     pos: [number, number, number];
     rotY: number;
@@ -95,6 +320,13 @@ export function App() {
     setSpawnPoint(sp);
   }, []);
 
+  const handleBoatSpawnReady = useCallback(
+    (pose: { pos: [number, number, number]; rotY: number } | null) => {
+      setBoatSpawn(pose);
+    },
+    [],
+  );
+
   const handlePortalPose = useCallback(
     (pose: { pos: [number, number, number]; rotY: number } | null) => {
       setPortalPose(pose);
@@ -104,48 +336,57 @@ export function App() {
 
   return (
     <WorldProvider world={ecsWorld}>
-      <div className="relative w-full h-full overflow-hidden bg-[#070b14]">
+      <div className="relative w-full h-full overflow-hidden bg-[#0b1320]">
         <Canvas
+          frameloop={IS_SOFTWARE_GL ? "demand" : "always"}
           shadows={!IS_SOFTWARE_GL}
           dpr={IS_SOFTWARE_GL ? 1 : [1, 2]}
           gl={{
             antialias: !IS_SOFTWARE_GL,
             powerPreference: "high-performance",
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.08,
+            toneMappingExposure: 1.05,
           }}
-          camera={{ position: [86, 68, 98], fov: 48, near: 0.25, far: 900 }}
+          camera={{ position: [2380, 1380, 2860], fov: 45, near: 1.0, far: 26000 }}
         >
+          {IS_SOFTWARE_GL && <SoftwareFramePacer />}
           <SceneAtmosphere />
+          <AtmosphericSkyDome />
           <CustomGravityBridge />
+          <TopologyCameraFramer orbitRef={orbitRef} />
 
-          {/* Warm Directional Key + Cool Hemisphere Sky/Ground Fill */}
-          <hemisphereLight args={["#b8d8f0", "#3a352c", 0.72]} />
+          {/* Crisp Golden Cross-Sun Key Light + Cool Rayleigh Sky/Ground Hemisphere Fill */}
+          <hemisphereLight args={["#cde5fa", "#463d31", 0.76]} />
           <directionalLight
-            position={[92, 128, 64]}
-            intensity={1.55}
-            color="#fff3dc"
+            position={[
+              SUN_DIRECTION.x * 2600,
+              SUN_DIRECTION.y * 2600,
+              SUN_DIRECTION.z * 2600,
+            ]}
+            intensity={1.58}
+            color="#fff4de"
             castShadow={!IS_SOFTWARE_GL}
             shadow-mapSize={[2048, 2048]}
-            shadow-camera-left={-145}
-            shadow-camera-right={145}
-            shadow-camera-top={145}
-            shadow-camera-bottom={-145}
-            shadow-camera-near={10}
-            shadow-camera-far={340}
+            shadow-camera-left={-1800}
+            shadow-camera-right={1800}
+            shadow-camera-top={1800}
+            shadow-camera-bottom={-1800}
+            shadow-camera-near={200}
+            shadow-camera-far={6200}
             shadow-bias={-0.0005}
-            shadow-normalBias={0.02}
+            shadow-normalBias={0.05}
           />
 
           {tool !== "play" && (
             <OrbitControls
+              ref={orbitRef}
               makeDefault
               enabled={orbitEnabled}
               enableDamping={!IS_SOFTWARE_GL}
               dampingFactor={0.08}
-              maxDistance={320}
+              maxDistance={7200}
               minDistance={8}
-              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.485}
+              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.49}
             />
           )}
 
@@ -153,11 +394,13 @@ export function App() {
             {mode === "planet" ? (
               <PlanetSystem
                 onSpawnReady={handleSpawnReady}
+                onBoatSpawnReady={handleBoatSpawnReady}
                 onPortalPose={handlePortalPose}
               />
             ) : (
               <TerrainSystem
                 onSpawnReady={handleSpawnReady}
+                onBoatSpawnReady={handleBoatSpawnReady}
                 onPortalPose={handlePortalPose}
                 setOrbitEnabled={setOrbitEnabled}
               />
@@ -165,6 +408,7 @@ export function App() {
 
             <PlayerRig
               spawnPoint={spawnPoint}
+              boatSpawn={boatSpawn}
               portalPose={portalPose}
               netRef={netRef}
             />

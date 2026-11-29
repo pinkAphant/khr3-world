@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { childSeed, mulberry32, seedFrom } from "@khr3/roads";
-import { SeededNoise2D } from "./kolmogorov";
+import { childSeed, fbm2, mulberry32, seedFrom, valueNoise2 } from "@khr3/roads";
+import { sharpRidged2 } from "./kolmogorov";
 
 export interface PlanetoidSpec {
   id: string;
@@ -9,7 +9,7 @@ export interface PlanetoidSpec {
   surfaceGravity: number;
   hasOcean: boolean;
   oceanRadiusM: number;
-  palette: "terra" | "moon";
+  palette: "terra" | "moon" | "cryo";
 }
 
 export interface BuiltPlanetoidMesh {
@@ -22,37 +22,50 @@ export interface BuiltPlanetoidMesh {
 export function getPlanetoidSpecs(seed: string): PlanetoidSpec[] {
   const rng = mulberry32(childSeed(seedFrom(seed), "planetoids"));
   const moonAngle = rng() * Math.PI * 2;
-  const moonDist = 74;
+  const cryoAngle = moonAngle + 2.15 + rng() * 0.5;
 
   return [
     {
       id: "alpha-terra",
       center: new THREE.Vector3(0, 0, 0),
-      radiusM: 30,
-      surfaceGravity: 11.5,
+      radiusM: 64,
+      surfaceGravity: 11.8,
       hasOcean: true,
-      oceanRadiusM: 29.55,
+      oceanRadiusM: 63.2,
       palette: "terra",
     },
     {
-      id: "beta-moon",
+      id: "beta-crag",
       center: new THREE.Vector3(
-        Math.cos(moonAngle) * moonDist,
-        24,
-        Math.sin(moonAngle) * moonDist,
+        Math.cos(moonAngle) * 156,
+        38,
+        Math.sin(moonAngle) * 156,
       ),
-      radiusM: 14.5,
-      surfaceGravity: 5.8,
+      radiusM: 30,
+      surfaceGravity: 6.4,
       hasOcean: false,
       oceanRadiusM: 0,
       palette: "moon",
+    },
+    {
+      id: "gamma-cryo",
+      center: new THREE.Vector3(
+        Math.cos(cryoAngle) * 138,
+        -28,
+        Math.sin(cryoAngle) * 138,
+      ),
+      radiusM: 22,
+      surfaceGravity: 4.9,
+      hasOcean: false,
+      oceanRadiusM: 0,
+      palette: "cryo",
     },
   ];
 }
 
 /**
  * Evaluates multi-planetary Super Mario Galaxy style gravity:
- * Dominated by nearest-surface gravitational well with smooth handoff in space.
+ * Dominated by nearest-surface gravitational well with smooth orbital handoff.
  */
 export function evaluateMultiPlanetGravity(
   pos: THREE.Vector3,
@@ -80,18 +93,21 @@ export function evaluateMultiPlanetGravity(
 }
 
 /**
- * Builds welded indexed icosahedron planetoid geometry + vertex colors
- * compatible with @khr3/core <KhrCollider> trimesh (FIX_INTERNAL_EDGES = 144).
+ * Builds welded indexed icosahedron planetoid trimesh + crisp non-indexed flat-shaded visual facets
+ * compatible with `@khr3/core` `<KhrCollider>` (`KHR_TRIMESH_FLAGS = 144`).
  */
 export function buildPlanetoidMesh(seed: string, spec: PlanetoidSpec): BuiltPlanetoidMesh {
-  const noise = new SeededNoise2D(childSeed(seedFrom(seed), spec.id));
-  const ico = new THREE.IcosahedronGeometry(spec.radiusM, spec.palette === "terra" ? 4 : 3);
+  const sBase = childSeed(seedFrom(seed), spec.id);
+  const sRidge = childSeed(sBase, "ridge");
+  const detail = spec.palette === "terra" ? 6 : 5;
+  const ico = new THREE.IcosahedronGeometry(spec.radiusM, detail);
 
-  // Weld vertices on a quantized spatial map so collider trimesh has watertight shared edges
   const rawPos = ico.attributes.position as THREE.BufferAttribute;
   const vertMap = new Map<string, number>();
   const uniqueVerts: number[] = [];
+  const uniqueColors: number[] = [];
   const indices: number[] = [];
+  const cTmp = new THREE.Color();
 
   for (let i = 0; i < rawPos.count; i++) {
     const vx = rawPos.getX(i);
@@ -107,17 +123,46 @@ export function buildPlanetoidMesh(seed: string, spec: PlanetoidSpec): BuiltPlan
 
       let disp = 0;
       if (spec.palette === "terra") {
-        const continent = noise.fbm(nx * 2.1 + 3.4, nz * 2.1 - ny * 1.9, 4) * 3.6;
-        const ridge = noise.ridged(nx * 3.5 - ny * 1.4, nz * 3.5 + 2.1, 3) * 2.4;
-        disp = continent + Math.max(0, continent) * ridge * 0.35;
+        const cont =
+          fbm2(sBase, nx * 95 + ny * 35, nz * 95 - ny * 45, {
+            wavelength: 68,
+            octaves: 4,
+            gain: 0.5,
+            lacunarity: 2,
+          }) * 6.8;
+        const ridge = sharpRidged2(sRidge, nx * 120 - ny * 40, nz * 120 + 25, 52, 3) * 6.4;
+        disp = cont + (cont > -0.4 ? ridge * 0.75 : 0);
+      } else if (spec.palette === "moon") {
+        const craters = Math.abs(valueNoise2(sBase, nx * 4.2 + ny * 1.7, nz * 4.2 - ny * 2.1));
+        const sharpRim = sharpRidged2(sRidge, nx * 80, nz * 80 + ny * 50, 34, 3);
+        disp = (craters - 0.42) * 4.4 + sharpRim * 2.8;
       } else {
-        const craters = Math.abs(noise.sample(nx * 3.2, nz * 3.2 - ny * 2.5));
-        disp = (craters - 0.38) * 2.6 + noise.fbm(nx * 4.5, ny * 4.5 + nz * 2.2, 3) * 1.2;
+        const spires = sharpRidged2(sRidge, nx * 90 + ny * 40, nz * 90, 28, 4);
+        disp = (spires - 0.35) * 5.2;
       }
 
       const finalR = spec.radiusM + disp;
+      if (spec.palette === "terra") {
+        const alt = finalR - spec.oceanRadiusM;
+        if (alt < 0.45) cTmp.setRGB(0.62, 0.54, 0.36);
+        else if (alt < 3.8) cTmp.setRGB(0.16, 0.38, 0.15);
+        else if (alt < 6.4) cTmp.setRGB(0.28, 0.3, 0.33);
+        else cTmp.setRGB(0.88, 0.92, 0.96);
+      } else if (spec.palette === "moon") {
+        const alt = finalR - spec.radiusM;
+        if (alt < -0.5) cTmp.setRGB(0.16, 0.15, 0.18);
+        else if (alt < 1.2) cTmp.setRGB(0.32, 0.31, 0.35);
+        else cTmp.setRGB(0.52, 0.47, 0.41);
+      } else {
+        const alt = finalR - spec.radiusM;
+        if (alt < -0.3) cTmp.setRGB(0.08, 0.22, 0.42);
+        else if (alt < 1.5) cTmp.setRGB(0.35, 0.62, 0.8);
+        else cTmp.setRGB(0.86, 0.93, 0.98);
+      }
+
       idx = uniqueVerts.length / 3;
       uniqueVerts.push(nx * finalR, ny * finalR, nz * finalR);
+      uniqueColors.push(cTmp.r, cTmp.g, cTmp.b);
       vertMap.set(key, idx);
     }
     indices.push(idx);
@@ -126,49 +171,13 @@ export function buildPlanetoidMesh(seed: string, spec: PlanetoidSpec): BuiltPlan
   ico.dispose();
 
   const verticesArr = new Float32Array(uniqueVerts);
+  const colorsArr = new Float32Array(uniqueColors);
   const indicesArr = new Uint32Array(indices);
 
-  // Build non-indexed flat-shaded visual geometry with biome vertex colors
   const visualGeo = new THREE.BufferGeometry();
-  const triVerts = new Float32Array(indicesArr.length * 3);
-  const triColors = new Float32Array(indicesArr.length * 3);
-  const cTmp = new THREE.Color();
-
-  for (let t = 0; t < indicesArr.length; t += 3) {
-    const ia = indicesArr[t] * 3;
-    const ib = indicesArr[t + 1] * 3;
-    const ic = indicesArr[t + 2] * 3;
-
-    const ax = verticesArr[ia], ay = verticesArr[ia + 1], az = verticesArr[ia + 2];
-    const bx = verticesArr[ib], by = verticesArr[ib + 1], bz = verticesArr[ib + 2];
-    const cx = verticesArr[ic], cy = verticesArr[ic + 1], cz = verticesArr[ic + 2];
-
-    const avgR =
-      (Math.hypot(ax, ay, az) + Math.hypot(bx, by, bz) + Math.hypot(cx, cy, cz)) / 3;
-
-    if (spec.palette === "terra") {
-      const alt = avgR - spec.oceanRadiusM;
-      if (alt < 0.25) cTmp.setRGB(0.76, 0.69, 0.50);
-      else if (alt < 1.8) cTmp.setRGB(0.28, 0.48, 0.25);
-      else if (alt < 3.1) cTmp.setRGB(0.39, 0.38, 0.35);
-      else cTmp.setRGB(0.88, 0.91, 0.94);
-    } else {
-      const alt = avgR - spec.radiusM;
-      if (alt < -0.3) cTmp.setRGB(0.36, 0.34, 0.38);
-      else if (alt < 0.8) cTmp.setRGB(0.52, 0.50, 0.54);
-      else cTmp.setRGB(0.68, 0.65, 0.62);
-    }
-
-    triVerts.set([ax, ay, az, bx, by, bz, cx, cy, cz], t * 3);
-    for (let k = 0; k < 3; k++) {
-      triColors[(t + k) * 3] = cTmp.r;
-      triColors[(t + k) * 3 + 1] = cTmp.g;
-      triColors[(t + k) * 3 + 2] = cTmp.b;
-    }
-  }
-
-  visualGeo.setAttribute("position", new THREE.BufferAttribute(triVerts, 3));
-  visualGeo.setAttribute("color", new THREE.BufferAttribute(triColors, 3));
+  visualGeo.setAttribute("position", new THREE.BufferAttribute(verticesArr, 3));
+  visualGeo.setAttribute("color", new THREE.BufferAttribute(colorsArr, 3));
+  visualGeo.setIndex(new THREE.BufferAttribute(indicesArr, 1));
   visualGeo.computeVertexNormals();
 
   return {

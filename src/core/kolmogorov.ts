@@ -1,6 +1,15 @@
 import * as THREE from "three";
-import { transposeHeightfieldForRapier } from "@khr3/core";
-import { childSeed, mulberry32, seedFrom } from "@khr3/roads";
+import {
+  childSeed,
+  fbm2,
+  mulberry32,
+  roadFromPoints,
+  seedFrom,
+  SHOULDER_K,
+  transposeHeightfield,
+  type Road,
+  type V3,
+} from "@khr3/roads";
 import {
   buildFootprint,
   instanceBatches,
@@ -10,111 +19,250 @@ import {
   type InstanceBatch,
   type PlacedPiece,
   type RoadLike,
-  type RoadSampleLike,
 } from "@khr3/c12";
 import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
 
-export const MAP_SIZE = 256; // SI metres
-export const GRID_RES = 160; // 160x160 cells -> 25,921 vertices
-export const VERTS = GRID_RES + 1;
-export const WATER_LEVEL = 1.6;
-/** Exact 6.0m road width = 2x C12 3.0m (SIDE_METRES) cyclotomic tiles */
-export const C12_ROAD_HALF_WIDTH = SIDE_METRES; // 3.0m halfWidth => 6.0m road
-export const TRACK_HALF_WIDTH = 5.2; // 10.4m racetrack width
+export const CHUNK_SIZE = 320;
+export const CHUNK_SEGMENTS = 128;
+export const CHUNK_VERTS = CHUNK_SEGMENTS + 1;
 
-const ALPHABET = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"; // Base35 (no '0')
+export const ISLAND_DIAMETER = 4500;
+export const ISLAND_CHUNK_SIZE = 1400; // 4x4 grid = 5,600m span enclosing the 4,500m island + shelf
+export const ISLAND_CHUNK_SEGMENTS = 192; // 193x193x16 = 595,984 verts (~1.18M smooth analytical tris)
+
+export const WATER_LEVEL = 0.0;
+export const LAKE_WATER_LEVEL = 76.0;
+export const OASIS_WATER_LEVEL = 16.5;
+
+export const C12_ROAD_HALF_WIDTH = SIDE_METRES; // 3.0m -> 6.0m 2-lane C12 road
+export const TRACK_HALF_WIDTH = 6.0; // 12.0m FIA Grand Prix circuit
+
+export type IslandFocusId = "overview" | "mountain" | "snow" | "lake" | "desert" | "oasis";
+
+export const ISLAND_CAMERA_PRESETS: Record<
+  IslandFocusId,
+  { label: string; pos: [number, number, number]; target: [number, number, number] }
+> = {
+  overview: {
+    label: "Overview",
+    pos: [2380, 1420, 2860],
+    target: [-60, 125, -80],
+  },
+  mountain: {
+    label: "Mountain",
+    pos: [640, 580, 480],
+    target: [-340, 340, -690],
+  },
+  snow: {
+    label: "Snow Peak",
+    pos: [-1120, 740, -1480],
+    target: [-320, 430, -690],
+  },
+  lake: {
+    label: "Lake",
+    pos: [-1560, 295, 980],
+    target: [-860, 82, 330],
+  },
+  desert: {
+    label: "Desert",
+    pos: [1780, 310, 1320],
+    target: [860, 36, 500],
+  },
+  oasis: {
+    label: "Oasis",
+    pos: [1220, 172, 865],
+    target: [920, 16, 540],
+  },
+};
+
+const SEED_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function sanitizeSeed(raw: string): string {
   return raw
     .toUpperCase()
-    .replace(/0/g, "O")
-    .replace(/[^1-9A-Z]/g, "")
+    .replace(/[^A-Z0-9]/g, "")
     .slice(0, 8);
 }
 
 export function randomSeed(): string {
   let out = "";
-  for (let i = 0; i < 8; i++) {
-    out += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
-  }
+  const buf = new Uint32Array(8);
+  crypto.getRandomValues(buf);
+  for (let i = 0; i < 8; i++) out += SEED_ALPHABET[buf[i] % SEED_ALPHABET.length];
   return out;
 }
 
-export class SeededNoise2D {
-  private perm = new Uint8Array(512);
-  private gradX = new Float32Array(256);
-  private gradY = new Float32Array(256);
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
-  constructor(seedInt: number) {
-    const rng = mulberry32(seedInt);
-    const p = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) {
-      p[i] = i;
-      const a = rng() * Math.PI * 2;
-      this.gradX[i] = Math.cos(a);
-      this.gradY[i] = Math.sin(a);
-    }
-    for (let i = 255; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      const tmp = p[i];
-      p[i] = p[j];
-      p[j] = tmp;
-    }
-    for (let i = 0; i < 512; i++) this.perm[i] = p[i & 255];
+/* ── C2 Quintic Gradient Noise + Analytical Derivatives (Zero Grid Creases) ── */
+const GRAD_X = new Float64Array(32);
+const GRAD_Z = new Float64Array(32);
+for (let i = 0; i < 32; i++) {
+  const a = (i / 32) * Math.PI * 2;
+  GRAD_X[i] = Math.cos(a);
+  GRAD_Z[i] = Math.sin(a);
+}
+
+function hashGrid(seed: number, ix: number, iz: number): number {
+  let h = (seed ^ Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) & 31;
+}
+
+interface GradSample {
+  v: number;
+  dx: number;
+  dz: number;
+}
+
+const _gScratch: GradSample = { v: 0, dx: 0, dz: 0 };
+
+/**
+ * Evaluates 2D Quintic Hermite (C2 continuous) gradient noise in [-1, 1]
+ * together with exact analytical partial derivatives (dv/dx, dv/dz).
+ */
+export function gradNoise2D(seed: number, x: number, z: number, out: GradSample = _gScratch): GradSample {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+
+  // Quintic C2 curve: 6t^5 - 15t^4 + 10t^3, derivative: 30t^2(t^2 - 2t + 1)
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const uz = fz * fz * fz * (fz * (fz * 6 - 15) + 10);
+  const dux = 30 * fx * fx * (fx * (fx - 2) + 1);
+  const duz = 30 * fz * fz * (fz * (fz - 2) + 1);
+
+  const g00 = hashGrid(seed, ix, iz);
+  const g10 = hashGrid(seed, ix + 1, iz);
+  const g01 = hashGrid(seed, ix, iz + 1);
+  const g11 = hashGrid(seed, ix + 1, iz + 1);
+
+  const gx00 = GRAD_X[g00], gz00 = GRAD_Z[g00];
+  const gx10 = GRAD_X[g10], gz10 = GRAD_Z[g10];
+  const gx01 = GRAD_X[g01], gz01 = GRAD_Z[g01];
+  const gx11 = GRAD_X[g11], gz11 = GRAD_Z[g11];
+
+  const va = gx00 * fx + gz00 * fz;
+  const vb = gx10 * (fx - 1) + gz10 * fz;
+  const vc = gx01 * fx + gz01 * (fz - 1);
+  const vd = gx11 * (fx - 1) + gz11 * (fz - 1);
+
+  const k0 = va;
+  const k1 = vb - va;
+  const k2 = vc - va;
+  const k4 = va - vb - vc + vd;
+
+  const val = k0 + k1 * ux + k2 * uz + k4 * ux * uz;
+
+  // Exact product-rule partial derivatives including gradient corner interpolation
+  const igx = gx00 + (gx10 - gx00) * ux + (gx01 - gx00) * uz + (gx00 - gx10 - gx01 + gx11) * ux * uz;
+  const igz = gz00 + (gz10 - gz00) * ux + (gz01 - gz00) * uz + (gz00 - gz10 - gz01 + gz11) * ux * uz;
+
+  out.v = val * 1.4142;
+  out.dx = (igx + dux * (k1 + k4 * uz)) * 1.4142;
+  out.dz = (igz + duz * (k2 + k4 * ux)) * 1.4142;
+  return out;
+}
+
+/** Rotated-octave C2 fBM with zero axis-aligned grid artifacts. */
+function fbmC2(seed: number, x: number, z: number, octaves = 4, gain = 0.5): number {
+  let sum = 0;
+  let norm = 0;
+  let amp = 1;
+  let px = x;
+  let pz = z;
+  for (let i = 0; i < octaves; i++) {
+    const n = gradNoise2D(seed + i * 1319, px, pz, _gScratch).v;
+    sum += n * amp;
+    norm += amp;
+    amp *= gain;
+    // Pythagorean 3-4-5 rotation * 2.02 lacunarity
+    const rx = (0.8 * px - 0.6 * pz) * 2.02;
+    const rz = (0.6 * px + 0.8 * pz) * 2.02;
+    px = rx;
+    pz = rz;
+  }
+  return sum / (norm || 1);
+}
+
+/**
+ * Inigo Quilez Analytical-Derivative Pseudo-Erosion + Ridged Multifractal Mountain Evaluator.
+ * Accumulates octave gradients `d` and attenuates upper octaves by `1 / (1 + erosion * |d|^2)`,
+ * carving organic V-valleys, cirques, and sharp tectonic arêtes without diamond grid creases.
+ */
+function erodedAlpineMassif(seed: number, x: number, z: number, wavelength: number, octaves = 6): number {
+  let sum = 0;
+  let norm = 0;
+  let amp = 1.0;
+  let dxAcc = 0;
+  let dzAcc = 0;
+  let px = x / wavelength;
+  let pz = z / wavelength;
+  // Track cumulative rotation matrix to transform local octave gradients back to world axes
+  let m00 = 1, m01 = 0, m10 = 0, m11 = 1;
+
+  for (let i = 0; i < octaves; i++) {
+    const g = gradNoise2D(seed + i * 1997, px, pz, _gScratch);
+    const wx = m00 * g.dx + m10 * g.dz;
+    const wz = m01 * g.dx + m11 * g.dz;
+    dxAcc += wx * (0.45 + 0.55 * amp);
+    dzAcc += wz * (0.45 + 0.55 * amp);
+
+    const gradMag2 = dxAcc * dxAcc + dzAcc * dzAcc;
+    const erosion = i === 0 ? 1.0 : 1.0 / (1.0 + 0.34 * gradMag2);
+
+    // Smooth C2 ridge fold (sqrt(n^2 + eps) avoids infinite-second-derivative crease)
+    const ridge = 1.0 - Math.sqrt(g.v * g.v + 0.01);
+    const sculpted = (ridge * (0.62 + 0.38 * ridge) * 0.76 + (g.v * 0.5 + 0.5) * 0.24) * erosion;
+
+    sum += sculpted * amp;
+    norm += amp;
+    amp *= 0.52;
+
+    const rx = (0.8 * px - 0.6 * pz) * 2.04;
+    const rz = (0.6 * px + 0.8 * pz) * 2.04;
+    px = rx;
+    pz = rz;
+
+    const nm00 = 0.8 * m00 - 0.6 * m10;
+    const nm01 = 0.8 * m01 - 0.6 * m11;
+    const nm10 = 0.6 * m00 + 0.8 * m10;
+    const nm11 = 0.6 * m01 + 0.8 * m11;
+    m00 = nm00;
+    m01 = nm01;
+    m10 = nm10;
+    m11 = nm11;
   }
 
-  sample(x: number, y: number): number {
-    const X = Math.floor(x);
-    const Y = Math.floor(y);
-    const xf = x - X;
-    const yf = y - Y;
-    const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
-    const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+  return sum / (norm || 1);
+}
 
-    const aa = this.perm[(this.perm[X & 255] + (Y & 255)) & 255];
-    const ab = this.perm[(this.perm[X & 255] + ((Y + 1) & 255)) & 255];
-    const ba = this.perm[(this.perm[(X + 1) & 255] + (Y & 255)) & 255];
-    const bb = this.perm[(this.perm[(X + 1) & 255] + ((Y + 1) & 255)) & 255];
-
-    const d00 = this.gradX[aa] * xf + this.gradY[aa] * yf;
-    const d10 = this.gradX[ba] * (xf - 1) + this.gradY[ba] * yf;
-    const d01 = this.gradX[ab] * xf + this.gradY[ab] * (yf - 1);
-    const d11 = this.gradX[bb] * (xf - 1) + this.gradY[bb] * (yf - 1);
-
-    const x1 = d00 + u * (d10 - d00);
-    const x2 = d01 + u * (d11 - d01);
-    return x1 + v * (x2 - x1);
+/** Rotated C2 Ridged Multifractal in [0, 1] (zero lattice creases). */
+export function sharpRidged2(seed: number, x: number, z: number, wavelength: number, octaves = 4): number {
+  let sum = 0;
+  let norm = 0;
+  let amp = 1;
+  let weight = 1;
+  let px = x / wavelength;
+  let pz = z / wavelength;
+  for (let i = 0; i < octaves; i++) {
+    const v = gradNoise2D(seed + i * 1013, px, pz, _gScratch).v;
+    const n = 1 - Math.sqrt(v * v + 0.008);
+    const crisp = n * n * weight;
+    weight = Math.min(1, Math.max(0.18, crisp * 1.8));
+    sum += crisp * amp;
+    norm += amp;
+    amp *= 0.5;
+    const rx = (0.8 * px - 0.6 * pz) * 2.05;
+    const rz = (0.6 * px + 0.8 * pz) * 2.05;
+    px = rx;
+    pz = rz;
   }
-
-  fbm(x: number, y: number, octaves = 5): number {
-    let sum = 0;
-    let amp = 0.5;
-    let freq = 1;
-    let norm = 0;
-    for (let i = 0; i < octaves; i++) {
-      sum += this.sample(x * freq, y * freq) * amp;
-      norm += amp;
-      amp *= 0.5;
-      freq *= 2.03;
-    }
-    return sum / norm;
-  }
-
-  ridged(x: number, y: number, octaves = 4): number {
-    let sum = 0;
-    let amp = 0.5;
-    let freq = 1;
-    let weight = 1;
-    for (let i = 0; i < octaves; i++) {
-      let n = 1.0 - Math.abs(this.sample(x * freq, y * freq));
-      n = n * n * weight;
-      weight = Math.min(1, Math.max(0, n * 1.8));
-      sum += n * amp;
-      freq *= 2.12;
-      amp *= 0.48;
-    }
-    return sum;
-  }
+  return sum / (norm || 1);
 }
 
 export interface RoadNode2D {
@@ -126,8 +274,8 @@ export interface ZonePlacement {
   id: string;
   code: ZoneCode;
   x: number;
-  z: number;
   y: number;
+  z: number;
   rot: number;
   r: number;
 }
@@ -141,626 +289,916 @@ export interface ClutterInstance {
   tint: number;
 }
 
-export interface BuiltTerrain {
-  heights: Float32Array;
-  roadMask: Float32Array;
-  zoneMask: Float32Array;
-  rapierHeights: Float32Array;
-  roadSamples: THREE.Vector3[];
-  roadHalfWidth: number;
-  roadClosed: boolean;
-  roadLike: RoadLike;
-  roadNodes: RoadNode2D[];
-  causewaySamples: THREE.Vector3[];
-  portalPose: { pos: [number, number, number]; rotY: number } | null;
-  c12Batches: InstanceBatch[];
-  zones: ZonePlacement[];
-  trees: ClutterInstance[];
-  boulders: ClutterInstance[];
-  spawnPoint: [number, number, number];
+export interface InlandWaterBody {
+  id: string;
+  centerX: number;
+  centerZ: number;
+  spanX: number;
+  spanZ: number;
+  rx: number;
+  rz: number;
+  levelY: number;
+  segments: number;
+  style: "lake" | "oasis";
 }
 
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
+export interface TerrainChunkBuilt {
+  key: string;
+  cx: number;
+  cz: number;
+  size: number;
+  segments: number;
+  centerX: number;
+  centerZ: number;
+  /** Row-major `(segments + 1)^2` heights for `createHeightfieldGeometry(..., "row-major")` */
+  heights: Float32Array;
+  /** Column-major `(segments + 1)^2` heights for `@khr3/core` `<KhrHeightfield>` */
+  rapierHeights: Float32Array;
+  /** Seamless cross-chunk central-difference normals `(segments + 1)^2 * 3` */
+  normals: Float32Array;
+  roadMask: Float32Array;
+  /** Per-vertex hydrological & geological splat weights `[desert, oasis, lake, snow]` */
+  biomeData: Float32Array;
+}
+
+export interface CausewaySpan {
+  startZ: number;
+  endZ: number;
+  deckY: number;
+  halfWidth: number;
+}
+
+export interface BuiltWorld {
+  chunks: TerrainChunkBuilt[];
+  worldSpanX: number;
+  worldSpanZ: number;
+  inlandWaters: InlandWaterBody[];
+  road: RoadLike | null;
+  roadSamples: Array<{ x: number; y: number; z: number; tx: number; tz: number }>;
+  roadHalfWidth: number;
+  roadClosed: boolean;
+  roadNodes: RoadNode2D[];
+  causeway: CausewaySpan | null;
+  portalPose: { pos: [number, number, number]; rotY: number } | null;
+  boatSpawn: { pos: [number, number, number]; rotY: number } | null;
+  spawnPoint: [number, number, number];
+  zones: ZonePlacement[];
+  c12Batches: InstanceBatch[];
+  trees: ClutterInstance[];
+  boulders: ClutterInstance[];
+  sampleSeabedOrGround: (x: number, z: number) => number;
+}
+
+interface IslandEvalOut {
+  h: number;
+  desert: number;
+  oasis: number;
+  lake: number;
+  snow: number;
+}
+
+const _islandOut: IslandEvalOut = { h: 0, desert: 0, oasis: 0, lake: 0, snow: 0 };
+
+/**
+ * Evaluates the 4,500-meter-wide geological island with:
+ * 1. Towering Eroded Alpine Mountain Massif (`(-340, -690)`, ~610m summit)
+ * 2. High-Altitude Glacier & Snowy Alpine Section (`> 215m` + northern cirques)
+ * 3. Perched Highland Glacial Lake (`(-880, +360)`, ~920m x 760m, water at +76.0m, 100% rim-sealed)
+ * 4. Rain-Shadow Golden Sand Dune Desert (`(+860, +520)`, ~2,200m wide barchan & transverse erg)
+ * 5. Recessed Artesian Desert Oasis (`(+920, +540)`, ~330m turquoise spring lagoon at +16.5m + verdant meadow ring)
+ */
+function evaluateIslandGeology(seedInt: number, x: number, z: number, out: IslandEvalOut): IslandEvalOut {
+  const sCont = childSeed(seedInt, "continent");
+  const sRidge = childSeed(seedInt, "ridge");
+  const sDetail = childSeed(seedInt, "detail");
+
+  const r = Math.hypot(x, z);
+  const theta = Math.atan2(z, x);
+
+  // Domain-warped organic 4,500m coastline (base radius ~2,235m => ~4,470m diameter)
+  const coastMacro = fbmC2(sCont, x * 0.00062 + 2.4, z * 0.00062 - 1.9, 4, 0.52) * 255.0;
+  const coastBays = fbmC2(sCont + 97, Math.cos(theta) * 2.1, Math.sin(theta) * 2.1, 3, 0.5) * 145.0;
+
+  // Natural deep-water South-East cove indentation near (+320, +2150) for open-ocean boat clearance
+  const coveAngleDiff = Math.atan2(Math.sin(theta - 1.42), Math.cos(theta - 1.42));
+  const seCoveIndent = Math.exp(-(coveAngleDiff * coveAngleDiff) / 0.045) * 290.0;
+
+  const coastR = 2235.0 + coastMacro + coastBays - seCoveIndent;
+  const distInland = coastR - r;
+
+  // Submerged Continental Shelf & Deep Ocean Bathymetry
+  if (distInland <= 0) {
+    const offDist = -distInland;
+    const lagoonShelf = smoothstep(0, 180, offDist) * 8.5;
+    const abyssDrop = smoothstep(110, 680, offDist) * 36.0;
+    const seaBedRipples = fbmC2(sDetail, x * 0.004, z * 0.004, 3) * 1.4;
+    out.h = -0.35 - lagoonShelf - abyssDrop + seaBedRipples;
+    out.desert = 0;
+    out.oasis = 0;
+    out.lake = 0;
+    out.snow = 0;
+    return out;
+  }
+
+  // Smooth coastal beach, sculpted volcanic/coastal foothill ridges, & valley network
+  const beachEase = smoothstep(0, 135, distInland);
+  const inlandEase = smoothstep(55, 620, distInland);
+  const rollingHills = fbmC2(sCont + 307, x * 0.00085, z * 0.00085, 4, 0.5) * 26.0;
+  const foothillRidges = erodedAlpineMassif(sRidge + 503, x - 210, z + 140, 490, 5);
+  const valleyCarve = fbmC2(sDetail + 59, x * 0.0019, z * 0.0019, 3, 0.5);
+
+  let h =
+    0.4 +
+    distInland * 0.016 * (1.0 - inlandEase * 0.52) +
+    beachEase * 12.5 +
+    inlandEase * (22.0 + rollingHills + Math.pow(foothillRidges, 1.35) * 86.0) +
+    beachEase * valleyCarve * 7.5;
+
+  // ── 1 & 2. Great Northern Alpine Mountain Massif + Snowy Section ──
+  const zSpine = -690.0 + 0.00021 * (x + 340.0) * (x + 340.0);
+  const dxM = (x + 340.0) / 1420.0;
+  const dzM = (z - zSpine) / 1020.0;
+  const mtnRad2 = dxM * dxM * 0.76 + dzM * dzM;
+  const mtnEnv = Math.max(0, 1.0 - mtnRad2);
+  const mtnMask = mtnEnv * mtnEnv * (3.0 - 2.0 * mtnEnv) * smoothstep(40, 420, distInland);
+
+  if (mtnMask > 0.0005) {
+    const eroded = erodedAlpineMassif(sRidge, x + 420, z - 280, 560, 6);
+    const hornPeak = Math.exp(-((x + 340) * (x + 340) + (z + 690) * (z + 690)) / (470 * 470));
+    const secondaryPeak = Math.exp(-((x - 280) * (x - 280) + (z + 780) * (z + 780)) / (410 * 410));
+    const westSpur = Math.exp(-((x + 980) * (x + 980) + (z + 390) * (z + 390)) / (450 * 450));
+    const massifHeight =
+      mtnMask * (Math.pow(eroded, 1.15) * 510.0 + 105.0) +
+      (hornPeak * 235.0 + secondaryPeak * 170.0 + westSpur * 135.0) *
+        (0.52 + 0.62 * eroded) *
+        smoothstep(60, 400, distInland);
+    h += massifHeight;
+  }
+
+  // ── 4. Rain-Shadow Golden Barchanoid & Star-Dune Erg (Leeward SE Sector to Coastline) ──
+  const desertWarp1 = fbmC2(sCont + 419, x * 0.00095, z * 0.00095, 4) * 0.32;
+  const desertWarp2 = fbmC2(sDetail + 461, x * 0.0024, z * 0.0024, 3) * 0.12;
+  const dDesert = Math.hypot((x - 980.0) / 1460.0, (z - 640.0) / 1320.0) + desertWarp1 + desertWarp2;
+  // Extends organically down to the leeward SE golden beaches while sparing high alpine elevations
+  const desertMask =
+    (1.0 - smoothstep(0.54, 1.08, dDesert)) *
+    smoothstep(0, 95, distInland) *
+    (1.0 - smoothstep(165.0, 290.0, h));
+
+  if (desertMask > 0.001) {
+    // Domain-warped intersecting barchanoid & star-dune ridges (zero parallel corduroy stripes!)
+    const wx = x + fbmC2(sRidge + 701, x * 0.0018, z * 0.0018, 3) * 165.0;
+    const wz = z + fbmC2(sRidge + 733, x * 0.0018 + 9.2, z * 0.0018 - 4.7, 3) * 165.0;
+
+    // Primary trade-wind asymmetric slip-face ridge field
+    const u1 = wx * 0.81 + wz * 0.59;
+    const v1 = -wx * 0.59 + wz * 0.81;
+    const ph1 = (u1 / 210.0) * Math.PI * 2 + Math.sin(v1 * 0.0042) * 1.65;
+    const s1 = Math.sin(ph1 - 0.52 * Math.sin(ph1));
+    const barchan1 = 1.0 - Math.pow(Math.abs(s1), 0.78);
+
+    // Secondary cross-wind star-dune arms breaking up linearity
+    const u2 = wx * 0.42 - wz * 0.91;
+    const v2 = wx * 0.91 + wz * 0.42;
+    const ph2 = (u2 / 148.0) * Math.PI * 2 + Math.cos(v2 * 0.0051) * 1.4;
+    const barchan2 = 1.0 - Math.pow(Math.abs(Math.sin(ph2 - 0.35 * Math.sin(ph2))), 0.85);
+
+    const macroDraa = fbmC2(sCont + 787, x * 0.0013, z * 0.0013, 3) * 11.0;
+    const coastDuneTaper = smoothstep(8, 180, distInland);
+    const ergTarget =
+      4.5 +
+      coastDuneTaper * (21.5 + barchan1 * 24.0 + barchan2 * 11.5 + macroDraa);
+    h = h + (ergTarget - h) * (desertMask * 0.90);
+  }
+
+  // ── 5. Recessed Interdune Artesian Oasis (`(+920, +540)`, Water Level +16.5m) ──
+  let oasisMask = 0;
+  const dxO = (x - 920.0) / 170.0;
+  const dzO = (z - 540.0) / 150.0;
+  const rawROasis = Math.hypot(dxO, dzO);
+  if (rawROasis < 2.35) {
+    const oasisTheta = Math.atan2(dzO, dxO);
+    const oasisLobe = 0.07 * Math.cos(2 * oasisTheta + 0.5) + 0.04 * Math.sin(3 * oasisTheta - 0.8);
+    const oasisWarp = fbmC2(sDetail + 911, x * 0.0048, z * 0.0048, 3) * 0.11 + oasisLobe;
+    const rOasis = rawROasis + oasisWarp;
+
+    if (rOasis < 2.05) {
+      // Gentle sweeping golden dune amphitheater crest >= +27.5m around rOasis ~ 1.32..1.55
+      const rimTarget = Math.max(h, 28.0 + fbmC2(sDetail + 947, x * 0.006, z * 0.006, 2) * 2.4);
+      const rimSupport = smoothstep(2.05, 1.42, rOasis);
+      h = h + (rimTarget - h) * rimSupport;
+
+      // Wide, walkable sandy beach & gentle spring basin inside rOasis < 1.28 (zero steep crater cliff!)
+      if (rOasis < 1.28) {
+        const shoreBlend = smoothstep(1.28, 0.86, rOasis);
+        const bowlNorm = Math.min(1, rOasis / 0.94);
+        const springBed =
+          15.8 -
+          8.8 * Math.pow(Math.max(0, 1.0 - bowlNorm * bowlNorm), 0.76) +
+          fbmC2(sDetail + 977, x * 0.015, z * 0.015, 2) * 0.42;
+        h = h + (springBed - h) * shoreBlend;
+      }
+
+      // Verdant botanical sanctuary ring hugging the gentle water's-edge banks
+      oasisMask = (1.0 - smoothstep(0.88, 1.30, rOasis)) * smoothstep(0.48, 0.92, rOasis + 0.22);
+    }
+  }
+
+  // ── 3. Perched Highland Glacial Cirque Lake (`(-880, +360)`, Water Level +76.0m) ──
+  let lakeMask = 0;
+  const dxL = (x + 880.0) / 470.0;
+  const dzL = (z - 360.0) / 390.0;
+  const rawRLake = Math.hypot(dxL, dzL);
+  if (rawRLake < 2.25) {
+    const lakeTheta = Math.atan2(dzL, dxL);
+    // Natural multi-bay glacial tarn silhouette inside shoreline while keeping r=1.24 moraine rim wide
+    const bayMod =
+      (1.0 - smoothstep(0.85, 1.22, rawRLake)) *
+      (0.09 * Math.cos(2 * lakeTheta - 0.7) + 0.06 * Math.sin(3 * lakeTheta + 1.2));
+    const lakeWarp = fbmC2(sCont + 613, x * 0.0022, z * 0.0022, 3) * 0.12 + bayMod;
+    const rLake = rawRLake + lakeWarp;
+
+    if (rLake < 1.95) {
+      const moraineBench = 89.5 + fbmC2(sDetail + 641, x * 0.0042, z * 0.0042, 3) * 4.2;
+
+      // Smoothly grade tall mountain headwalls down into the glacial cirque valley over 1.95 -> 1.18
+      // so there is NO abrupt cookie-cutter wall behind the lake, while guaranteeing >= +88m at r=1.24!
+      if (h > moraineBench) {
+        const valleyGrade = smoothstep(1.95, 1.18, rLake);
+        const headwallTarget = moraineBench + (h - moraineBench) * 0.14;
+        h = h + (headwallTarget - h) * valleyGrade;
+      } else {
+        const rimRaise = smoothstep(1.72, 1.26, rLake);
+        h = h + (moraineBench - h) * rimRaise;
+      }
+
+      // Carve deep crystal alpine tarn inside rLake < 1.16 -> crosses +76.0m naturally near rLake ~ 0.98
+      if (rLake < 1.16) {
+        const shoreBlend = smoothstep(1.16, 0.90, rLake);
+        const tarnNorm = Math.min(1, rLake / 0.95);
+        const tarnFloor =
+          74.2 -
+          29.0 * Math.pow(Math.max(0, 1.0 - tarnNorm * tarnNorm), 0.80) +
+          fbmC2(sDetail + 677, x * 0.0085, z * 0.0085, 3) * 1.45;
+        h = h + (tarnFloor - h) * shoreBlend;
+      }
+
+      lakeMask = 1.0 - smoothstep(0.90, 1.28, rLake);
+    }
+  }
+
+  // ── Snowline Weight (High Alpine Summit + Cool Northern Cirques) ──
+  const northCoolBias = smoothstep(-250, -950, z) * 48.0;
+  const snowNoise = fbmC2(sDetail + 1201, x * 0.0035, z * 0.0035, 3) * 28.0;
+  const effectiveAlt = h + northCoolBias + snowNoise;
+  const snowMask = smoothstep(275.0, 395.0, effectiveAlt) * (1.0 - desertMask);
+
+  out.h = h;
+  out.desert = desertMask * (1.0 - oasisMask * 0.85);
+  out.oasis = oasisMask;
+  out.lake = lakeMask;
+  out.snow = snowMask;
+  return out;
 }
 
 /**
- * Wraps any sampled 3D spline into @khr3/c12's standard `RoadLike` contract
- * so arbitrary external road or racetrack splines plug directly into C12 settlements and terrain grading.
+ * Evaluates geological height at `(x, z)` in SI metres (`WATER_LEVEL = 0`).
  */
-export function createSplineRoadLike(
-  samples: readonly THREE.Vector3[],
-  halfWidth: number,
-  closed: boolean,
-): RoadLike {
-  const cumLen: number[] = [0];
-  for (let i = 1; i < samples.length; i++) {
-    cumLen.push(cumLen[i - 1] + samples[i].distanceTo(samples[i - 1]));
+export function evaluateWildLand(seedInt: number, mode: MapTopology, x: number, z: number): number {
+  if (mode === "island") {
+    return evaluateIslandGeology(seedInt, x, z, _islandOut).h;
   }
-  const totalLen = Math.max(1e-3, cumLen[cumLen.length - 1] ?? 1);
 
-  return {
-    halfWidth,
-    length: totalLen,
-    at(sRaw: number): RoadSampleLike {
-      const s = closed
-        ? ((sRaw % totalLen) + totalLen) % totalLen
-        : Math.max(0, Math.min(totalLen, sRaw));
-
-      let lo = 0;
-      let hi = cumLen.length - 1;
-      while (lo < hi - 1) {
-        const mid = (lo + hi) >> 1;
-        if (cumLen[mid] <= s) lo = mid;
-        else hi = mid;
-      }
-
-      const segLen = Math.max(1e-5, cumLen[hi] - cumLen[lo]);
-      const t = (s - cumLen[lo]) / segLen;
-      const a = samples[lo];
-      const b = samples[hi];
-
-      const px = a.x + (b.x - a.x) * t;
-      const py = a.y + (b.y - a.y) * t;
-      const pz = a.z + (b.z - a.z) * t;
-
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const dHorizontal = Math.hypot(dx, dz) || 1;
-      const tx = dx / dHorizontal;
-      const tz = dz / dHorizontal;
-      // Right-handed +Y up: yaw=0 faces +Z with left toward +X => left = [tz, 0, -tx]
-      return {
-        s,
-        pos: [px, py, pz],
-        tangent: [tx, 0, tz],
-        left: [tz, 0, -tx],
-      };
-    },
-  };
-}
-
-export function generateDefaultRoadNodes(seed: string, mode: MapTopology): RoadNode2D[] {
-  const rng = mulberry32(childSeed(seedFrom(seed), `spline-${mode}`));
+  const sCont = childSeed(seedInt, "continent");
+  const sRidge = childSeed(seedInt, "ridge");
+  const sDetail = childSeed(seedInt, "detail");
 
   if (mode === "highway") {
-    // Infinite deterministic straight-forever highway spline
-    const nodes: RoadNode2D[] = [];
-    const count = 9;
-    for (let i = 0; i < count; i++) {
-      const t = i / (count - 1);
-      const z = (t - 0.5) * (MAP_SIZE * 0.98);
-      const x = (rng() - 0.5) * 4.2 * Math.sin(t * Math.PI);
-      nodes.push({ x, z });
-    }
-    return nodes;
-  }
+    const hwyX = evaluateInfiniteHighwayX(seedInt, z);
+    const corridorDist = Math.abs(x - hwyX);
+    const valleyFloor =
+      8.5 + fbmC2(sCont, x * 0.0019, z * 0.0019, 3, 0.5) * 6.5;
+    if (corridorDist < 36) return valleyFloor;
 
-  if (mode === "c12") {
-    // C12 SimCity straight central 6m avenue (2x3m C12 tiles) aligned on lattice
-    const nodes: RoadNode2D[] = [];
-    const count = 7;
-    for (let i = 0; i < count; i++) {
-      const t = i / (count - 1);
-      nodes.push({ x: 0, z: (t - 0.5) * 210 });
-    }
-    return nodes;
+    const canyonWall = smoothstep(36, 185, corridorDist);
+    const rawMesa = sharpRidged2(sRidge, x, z, 280, 4);
+    const strata = rawMesa * 0.72 + Math.sin(rawMesa * Math.PI * 6) * 0.04;
+    const crags = fbmC2(sDetail, x * 0.014, z * 0.014, 3) * 5.5;
+    return valleyFloor + canyonWall * (strata * 66.0 + crags);
   }
 
   if (mode === "racetrack") {
-    // Technical GP racetrack with long main straight, hairpin, S-chicane, and sweeper
+    const r = Math.hypot(x, z);
+    const theta = Math.atan2(z, x);
+    const coastWarp = fbmC2(sCont, Math.cos(theta) * 1.4, Math.sin(theta) * 1.4, 3) * 36;
+    const coastR = 395 + coastWarp;
+    if (r > coastR) {
+      const coastDrop = smoothstep(0, 75, r - coastR);
+      return 2.4 - coastDrop * 22.0;
+    }
+    const valley = 9.5 + fbmC2(sCont, x * 0.0028, z * 0.0028, 3) * 5.2;
+    const rim = smoothstep(275, 360, r);
+    const coastFade = smoothstep(0, 48, coastR - r);
+    const alpine = Math.pow(sharpRidged2(sRidge, x, z, 220, 4), 1.65) * 56.0;
+    return (valley + rim * alpine) * coastFade + 2.4 * (1 - coastFade);
+  }
+
+  // `c12`: SimCity Cyclotomic Coastal Island centered at (-160, -160)
+  const dx = x + 160;
+  const dz = z + 160;
+  const r = Math.hypot(dx, dz);
+  const theta = Math.atan2(dz, dx);
+  const coastWarp = fbmC2(sCont, Math.cos(theta) * 1.2, Math.sin(theta) * 1.2, 3) * 28;
+  const coastR = 258 + coastWarp;
+  if (r > coastR) {
+    const seaT = smoothstep(0, 56, r - coastR);
+    return 2.2 - seaT * 20.0;
+  }
+  const coastEase = smoothstep(0, 38, coastR - r);
+  const backdrop =
+    dz < -75
+      ? Math.pow(smoothstep(-75, -220, dz), 1.3) * Math.pow(sharpRidged2(sRidge, x, z, 190, 4), 1.65) * 44
+      : 0;
+  return (
+    2.2 +
+    coastEase *
+      (4.2 +
+        fbm2(sCont, x, z, { wavelength: 420, octaves: 2, gain: 0.45, lacunarity: 2 }) * 2.0 +
+        backdrop)
+  );
+}
+
+/** Deterministic endless highway X(z) & Y(z) for `highway` ("The Long Drive"). */
+export function evaluateInfiniteHighwayX(seedInt: number, z: number): number {
+  const sX = childSeed(seedInt, "hwy-x");
+  return (
+    fbm2(sX, 0, z, { wavelength: 960, octaves: 3, gain: 0.48, lacunarity: 2 }) * 135 +
+    Math.sin(z * 0.0042) * 32
+  );
+}
+
+export function evaluateInfiniteHighwayY(seedInt: number, z: number): number {
+  const sY = childSeed(seedInt, "hwy-y");
+  return 9.5 + fbm2(sY, 17, z, { wavelength: 880, octaves: 2, gain: 0.45, lacunarity: 2 }) * 9.0;
+}
+
+/** Pluggable `RoadLike` adapter over any endless `(z) => (x, y)` highway curve over `[zMin, zMax]`. */
+export function createHighwayWindowRoad(
+  seedInt: number,
+  zMin: number,
+  zMax: number,
+  step = 4,
+): Road {
+  const pts: V3[] = [];
+  for (let z = zMin; z <= zMax; z += 32) {
+    pts.push([evaluateInfiniteHighwayX(seedInt, z), evaluateInfiniteHighwayY(seedInt, z), z]);
+  }
+  return roadFromPoints(pts, C12_ROAD_HALF_WIDTH, step);
+}
+
+/** Builds a smooth C1 closed `Road` loop using `@khr3/roads` `roadFromPoints` directly. */
+export function closedRoadFromPoints(points: readonly V3[], halfWidth: number, step = 3.5): Road {
+  const wrapped: V3[] = [...points, points[0]];
+  return roadFromPoints(wrapped, halfWidth, step);
+}
+
+export function generateDefaultRoadNodes(seedInt: number, mode: MapTopology): RoadNode2D[] {
+  const rng = mulberry32(childSeed(seedInt, `nodes-${mode}`));
+
+  // Pure natural 4,500m island — zero default artificial roads or placeholder clutter!
+  if (mode === "island") {
+    return [];
+  }
+
+  if (mode === "racetrack") {
     const count = 12;
     const nodes: RoadNode2D[] = [];
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2;
-      const harmonic = 1 + 0.24 * Math.cos(2 * a) + 0.14 * Math.sin(3 * a + rng() * 1.5);
-      const r = 74 * harmonic + (rng() - 0.5) * 14;
-      nodes.push({ x: Math.cos(a) * r, z: Math.sin(a) * r });
+      const sectorWave = i % 3 === 0 ? 1.16 : i % 3 === 1 ? 0.72 : 0.96;
+      const rad = (245 + (rng() - 0.5) * 44) * sectorWave;
+      nodes.push({ x: Math.cos(a) * rad, z: Math.sin(a) * rad * 0.86 });
     }
     return nodes;
   }
 
-  // 'island' (and fallback) -> Tutorial / Home Hub Island closed ring road
-  const count = 12;
-  const baseR = MAP_SIZE * 0.275;
-  const nodes: RoadNode2D[] = [];
-  for (let i = 0; i < count; i++) {
-    const a = (i / count) * Math.PI * 2 - Math.PI * 0.5; // Node 0 at due north (0, -R)
-    const radialJitter = i === 0 ? baseR : baseR + (rng() - 0.5) * 22;
-    const angJitter = i === 0 ? a : a + (rng() - 0.5) * 0.14;
-    nodes.push({
-      x: Math.cos(angJitter) * radialJitter,
-      z: Math.sin(angJitter) * radialJitter,
-    });
-  }
-  return nodes;
-}
-
-export function evaluateBaseHeight(
-  noise: SeededNoise2D,
-  wx: number,
-  wz: number,
-  mode: MapTopology,
-  scrollZ = 0,
-): number {
   if (mode === "c12") {
-    // Gentle terrace basin for SimCity C12 cyclotomic urban planning
-    const edgeRise = smoothstep(78, 124, Math.max(Math.abs(wx), Math.abs(wz))) * 9.5;
-    return 3.0 + noise.fbm(wx * 0.01, wz * 0.01, 3) * 0.45 + edgeRise;
+    return [
+      { x: -160, z: -290 },
+      { x: -160, z: -180 },
+      { x: -160, z: -70 },
+      { x: -160, z: 40 },
+    ];
   }
 
-  const z = wz + scrollZ;
-  const warpX = noise.fbm(wx * 0.0085 + 11.3, z * 0.0085 - 7.1, 3) * 24;
-  const warpZ = noise.fbm(wx * 0.0085 - 5.4, z * 0.0085 + 19.7, 3) * 24;
-  const px = wx + warpX;
-  const pz = z + warpZ;
-
-  if (mode === "highway") {
-    // The Long Drive: deterministic infinite desert/mesa corridor along Z
-    const corridor = smoothstep(9, 54, Math.abs(wx));
-    const rolling = noise.fbm(px * 0.011, pz * 0.011, 5) * 9.0;
-    const ridges = noise.ridged(px * 0.0095, pz * 0.0095, 4) * 24.5;
-    const rawMesa = Math.max(0, rolling + ridges * corridor);
-    const mod = ((rawMesa % 4.5) + 4.5) % 4.5;
-    const terrace = Math.floor(rawMesa / 4.5) * 4.5 + smoothstep(0.15, 0.85, mod / 4.5) * 4.5;
-    const desertFloor = 3.2 + noise.fbm(wx * 0.014, z * 0.014, 3) * 2.4;
-    return desertFloor + (terrace * 0.65 + rawMesa * 0.35) * corridor;
-  }
-
-  if (mode === "racetrack") {
-    // Rolling alpine motorsport valley
-    const radial = Math.hypot(wx, wz) / (MAP_SIZE * 0.48);
-    const bowl = smoothstep(0.62, 1.05, radial) * 18.0;
-    const hills = (noise.fbm(px * 0.009, pz * 0.009, 4) * 0.5 + 0.5) * 8.5;
-    return 3.4 + hills * 0.65 + bowl;
-  }
-
-  // 'island' -> Home Hub / Tutorial Island surrounded by ocean
-  const nx = wx / (MAP_SIZE * 0.46);
-  const nz = z / (MAP_SIZE * 0.46);
-  const dist = Math.sqrt(nx * nx + nz * nz);
-  const coastNoise = noise.fbm(wx * 0.014 + 3.1, z * 0.014 - 2.7, 4) * 0.22;
-  const islandMask = 1.0 - smoothstep(0.56, 1.0, dist + coastNoise);
-
-  const foothills = (noise.fbm(px * 0.011, pz * 0.011, 5) * 0.5 + 0.5) * 14.0;
-  const centralMask = 1.0 - smoothstep(0.1, 0.58, dist);
-  const alpine = noise.ridged(px * 0.0125, pz * 0.0125, 4) * 30.0 * (0.22 + 0.78 * centralMask);
-  const combined = foothills + alpine;
-  const terraced = combined * 0.8 + (Math.round(combined * 0.35) / 0.35) * 0.2;
-
-  const seabed = -4.6;
-  return seabed + (terraced + 4.6) * islandMask;
+  return [];
 }
 
-function gradeSplineIntoTerrain(
-  samples: readonly THREE.Vector3[],
-  halfWidth: number,
-  shoulder: number,
-  heights: Float32Array,
-  roadMask: Float32Array,
-) {
-  const half = MAP_SIZE * 0.5;
-  const step = MAP_SIZE / GRID_RES;
-  const totalInfluence = halfWidth + shoulder;
-  const infSq = totalInfluence * totalInfluence;
+/** Fast O(1) spatial-hash road bed query matching `@khr3/roads` `makeTerrain` math without wrapping. */
+function buildRoadSpatialIndex(road: RoadLike, step = 3.5) {
+  const cell = 36;
+  const map = new Map<string, Array<{ x: number; y: number; z: number }>>();
+  const samples: Array<{ x: number; y: number; z: number; tx: number; tz: number }> = [];
 
-  for (let s = 0; s < samples.length - 1; s++) {
-    const a = samples[s];
-    const b = samples[s + 1];
-    const abx = b.x - a.x;
-    const abz = b.z - a.z;
-    const abLenSq = abx * abx + abz * abz + 1e-6;
-
-    const minX = Math.max(0, Math.floor((Math.min(a.x, b.x) - totalInfluence + half) / step));
-    const maxX = Math.min(GRID_RES, Math.ceil((Math.max(a.x, b.x) + totalInfluence + half) / step));
-    const minZ = Math.max(0, Math.floor((Math.min(a.z, b.z) - totalInfluence + half) / step));
-    const maxZ = Math.min(GRID_RES, Math.ceil((Math.max(a.z, b.z) + totalInfluence + half) / step));
-
-    for (let iz = minZ; iz <= maxZ; iz++) {
-      const wz = -half + iz * step;
-      for (let ix = minX; ix <= maxX; ix++) {
-        const wx = -half + ix * step;
-        const t = Math.max(0, Math.min(1, ((wx - a.x) * abx + (wz - a.z) * abz) / abLenSq));
-        const cx = a.x + abx * t;
-        const cz = a.z + abz * t;
-        const dSq = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
-        if (dSq >= infSq) continue;
-
-        const dist = Math.sqrt(dSq);
-        const blend = 1.0 - smoothstep(halfWidth * 0.88, totalInfluence, dist);
-        const idx = iz * VERTS + ix;
-        if (blend > roadMask[idx]) {
-          const targetY = a.y + (b.y - a.y) * t - 0.04;
-          heights[idx] = heights[idx] * (1 - blend) + targetY * blend;
-          roadMask[idx] = blend;
-        }
-      }
+  for (let s = 0; s <= road.length; s += step) {
+    const smp = road.at(s);
+    const item = {
+      x: smp.pos[0],
+      y: smp.pos[1],
+      z: smp.pos[2],
+      tx: smp.tangent[0],
+      tz: smp.tangent[2],
+    };
+    samples.push(item);
+    const k = `${Math.floor(item.x / cell)},${Math.floor(item.z / cell)}`;
+    let bucket = map.get(k);
+    if (!bucket) {
+      bucket = [];
+      map.set(k, bucket);
     }
-  }
-}
-
-export function buildKolmogorovTerrain(
-  seed: string,
-  mode: MapTopology,
-  ops: MapOp[],
-  scrollZ = 0,
-  externalRoadPlugin?: RoadLike,
-): BuiltTerrain {
-  const cleanSeed = sanitizeSeed(seed) || "K7M9P2QR";
-  const baseSeedInt = seedFrom(cleanSeed);
-  const noise = new SeededNoise2D(baseSeedInt);
-
-  const heights = new Float32Array(VERTS * VERTS);
-  const roadMask = new Float32Array(VERTS * VERTS);
-  const zoneMask = new Float32Array(VERTS * VERTS);
-
-  const half = MAP_SIZE * 0.5;
-  const step = MAP_SIZE / GRID_RES;
-
-  for (let iz = 0; iz < VERTS; iz++) {
-    const wz = -half + iz * step;
-    for (let ix = 0; ix < VERTS; ix++) {
-      const wx = -half + ix * step;
-      heights[iz * VERTS + ix] = evaluateBaseHeight(noise, wx, wz, mode, scrollZ);
-    }
+    bucket.push(item);
   }
 
-  const roadNodes = generateDefaultRoadNodes(cleanSeed, mode);
-  const rawZones: Array<Extract<MapOp, { t: "zone" }>> = [];
-
-  for (const op of ops) {
-    if (op.t === "sculpt") {
-      const rSq = op.r * op.r;
-      const minX = Math.max(0, Math.floor((op.x - op.r + half) / step));
-      const maxX = Math.min(GRID_RES, Math.ceil((op.x + op.r + half) / step));
-      const minZ = Math.max(0, Math.floor((op.z - op.r + half) / step));
-      const maxZ = Math.min(GRID_RES, Math.ceil((op.z + op.r + half) / step));
-      for (let iz = minZ; iz <= maxZ; iz++) {
-        const wz = -half + iz * step;
-        const dz = wz - op.z;
-        for (let ix = minX; ix <= maxX; ix++) {
-          const wx = -half + ix * step;
-          const dx = wx - op.x;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < rSq) {
-            const w = 1 - Math.sqrt(dSq) / op.r;
-            heights[iz * VERTS + ix] += op.d * w * w * (3 - 2 * w);
+  const nearest = (x: number, z: number): { dist: number; y: number } | null => {
+    const cx = Math.floor(x / cell);
+    const cz = Math.floor(z / cell);
+    let bestD2 = Infinity;
+    let bestY = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = map.get(`${cx + dx},${cz + dz}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const p = bucket[i];
+          const d2 = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestY = p.y;
           }
         }
       }
-    } else if (op.t === "road") {
-      if (roadNodes[op.i]) roadNodes[op.i] = { x: op.x, z: op.z };
-    } else if (op.t === "zone") {
-      rawZones.push(op);
     }
-  }
-
-  const sampleGridHeight = (wx: number, wz: number): number => {
-    const fx = Math.max(0, Math.min(GRID_RES - 0.001, (wx + half) / step));
-    const fz = Math.max(0, Math.min(GRID_RES - 0.001, (wz + half) / step));
-    const x0 = Math.floor(fx);
-    const z0 = Math.floor(fz);
-    const tx = fx - x0;
-    const tz = fz - z0;
-    const h00 = heights[z0 * VERTS + x0];
-    const h10 = heights[z0 * VERTS + x0 + 1];
-    const h01 = heights[(z0 + 1) * VERTS + x0];
-    const h11 = heights[(z0 + 1) * VERTS + x0 + 1];
-    return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+    if (bestD2 === Infinity) return null;
+    return { dist: Math.sqrt(bestD2), y: bestY };
   };
 
-  const roadClosed = mode === "island" || mode === "racetrack";
-  const roadHalfWidth =
-    externalRoadPlugin?.halfWidth ??
-    (mode === "racetrack" ? TRACK_HALF_WIDTH : C12_ROAD_HALF_WIDTH);
+  return { samples, nearest };
+}
 
-  let roadSamples: THREE.Vector3[];
-  if (externalRoadPlugin) {
-    const count = 200;
-    roadSamples = [];
-    for (let i = 0; i <= count; i++) {
-      const s = (i / count) * externalRoadPlugin.length;
-      const pt = externalRoadPlugin.at(s).pos;
-      roadSamples.push(new THREE.Vector3(pt[0], pt[1], pt[2]));
+interface SurfaceSample {
+  h: number;
+  roadMask: number;
+  desert: number;
+  oasis: number;
+  lake: number;
+  snow: number;
+}
+
+const _surfScratch: SurfaceSample = {
+  h: 0,
+  roadMask: 0,
+  desert: 0,
+  oasis: 0,
+  lake: 0,
+  snow: 0,
+};
+
+/**
+ * Deterministic Multi-Chunk Kolmogorov World Evaluator.
+ * Produces seamless C1 smooth vertex normals across chunk boundaries via 1-cell padded grids.
+ */
+export function buildKolmogorovWorld(
+  rawSeed: string,
+  mode: MapTopology,
+  ops: readonly MapOp[],
+  activeChunkZ = 0,
+  customRoad?: RoadLike,
+): BuiltWorld {
+  const seed = sanitizeSeed(rawSeed) || "K7M9P2QR";
+  const seedInt = seedFrom(seed);
+
+  const roadHalfWidth = mode === "racetrack" ? TRACK_HALF_WIDTH : C12_ROAD_HALF_WIDTH;
+  const roadClosed = mode === "racetrack";
+  const roadNodes = generateDefaultRoadNodes(seedInt, mode);
+
+  for (const op of ops) {
+    if (op.t === "road" && op.i >= 0 && op.i < roadNodes.length) {
+      roadNodes[op.i] = { x: op.x, z: op.z };
+    }
+  }
+
+  // 1. Construct primary RoadLike spline (when applicable)
+  let primaryRoad: RoadLike | null = customRoad ?? null;
+  if (!primaryRoad) {
+    if (mode === "highway") {
+      const zMin = (activeChunkZ - 1) * CHUNK_SIZE - 64;
+      const zMax = (activeChunkZ + 4) * CHUNK_SIZE + 64;
+      primaryRoad = createHighwayWindowRoad(seedInt, zMin, zMax, 4);
+    } else if (roadNodes.length >= 2) {
+      const pts3d: V3[] = roadNodes.map((pt) => {
+        const rawY = evaluateWildLand(seedInt, mode, pt.x, pt.z);
+        const clampedY = mode === "racetrack" ? Math.max(7.5, Math.min(22.0, rawY)) : 6.4;
+        return [pt.x, clampedY, pt.z];
+      });
+      primaryRoad = roadClosed
+        ? closedRoadFromPoints(pts3d, roadHalfWidth, 3.0)
+        : roadFromPoints(pts3d, roadHalfWidth, 3.0);
+    }
+  }
+
+  const roadIndex = primaryRoad ? buildRoadSpatialIndex(primaryRoad, 3.0) : null;
+  const verge = mode === "racetrack" ? 4.2 : 3.2;
+  const flatHalf = roadHalfWidth + verge;
+  const maxSlopeTan = Math.tan(0.62);
+
+  const sculptOps = ops.filter((o): o is Extract<MapOp, { t: "sculpt" }> => o.t === "sculpt");
+  const zoneOps = ops.filter((o): o is Extract<MapOp, { t: "zone" }> => o.t === "zone");
+
+  const evaluateSurfaceInto = (x: number, z: number, out: SurfaceSample): SurfaceSample => {
+    let h = 0;
+    let desert = 0;
+    let oasis = 0;
+    let lake = 0;
+    let snow = 0;
+
+    if (mode === "island") {
+      evaluateIslandGeology(seedInt, x, z, _islandOut);
+      h = _islandOut.h;
+      desert = _islandOut.desert;
+      oasis = _islandOut.oasis;
+      lake = _islandOut.lake;
+      snow = _islandOut.snow;
+    } else {
+      h = evaluateWildLand(seedInt, mode, x, z);
+      desert = mode === "highway" ? 1.0 : 0.0;
+    }
+
+    let roadMask = 0;
+    if (roadIndex) {
+      const nr = roadIndex.nearest(x, z);
+      if (nr) {
+        if (nr.dist <= flatHalf) {
+          h = nr.y;
+          roadMask = 1.0;
+        } else {
+          const shoulder = Math.max(8.0, (SHOULDER_K * Math.abs(h - nr.y)) / maxSlopeTan);
+          if (nr.dist < flatHalf + shoulder) {
+            const t = smoothstep(0, 1, (nr.dist - flatHalf) / shoulder);
+            h = nr.y + (h - nr.y) * t;
+            roadMask = Math.max(0, 1 - t * 2.2);
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < sculptOps.length; i++) {
+      const sc = sculptOps[i];
+      const d = Math.hypot(x - sc.x, z - sc.z);
+      if (d < sc.r) {
+        const w = smoothstep(1, 0, d / sc.r);
+        h += sc.d * w;
+      }
+    }
+
+    for (let i = 0; i < zoneOps.length; i++) {
+      const zo = zoneOps[i];
+      const d = Math.hypot(x - zo.x, z - zo.z);
+      if (d < zo.r + 6) {
+        const targetY = Math.max(2.5, evaluateWildLand(seedInt, mode, zo.x, zo.z));
+        const w = d <= zo.r ? 1 : smoothstep(6, 0, d - zo.r);
+        h = h + (targetY - h) * w;
+      }
+    }
+
+    out.h = h;
+    out.roadMask = roadMask;
+    out.desert = desert;
+    out.oasis = oasis;
+    out.lake = lake;
+    out.snow = snow;
+    return out;
+  };
+
+  // 2. Determine active chunk grid and per-chunk resolution
+  const chunkCoords: Array<[number, number]> = [];
+  const chunkSize = mode === "island" ? ISLAND_CHUNK_SIZE : CHUNK_SIZE;
+  const chunkSegs = mode === "island" ? ISLAND_CHUNK_SEGMENTS : CHUNK_SEGMENTS;
+  const chunkVerts = chunkSegs + 1;
+  let worldSpanX = 1280;
+  let worldSpanZ = 1280;
+
+  if (mode === "island") {
+    worldSpanX = ISLAND_CHUNK_SIZE * 4; // 5,600m x 5,600m terrain grid for 4,500m island
+    worldSpanZ = ISLAND_CHUNK_SIZE * 4;
+    for (let cz = -2; cz < 2; cz++) {
+      for (let cx = -2; cx < 2; cx++) chunkCoords.push([cx, cz]);
+    }
+  } else if (mode === "highway") {
+    worldSpanX = 640;
+    worldSpanZ = 1600;
+    for (let cz = activeChunkZ - 1; cz <= activeChunkZ + 3; cz++) {
+      chunkCoords.push([-1, cz], [0, cz]);
+    }
+  } else if (mode === "racetrack") {
+    worldSpanX = 960;
+    worldSpanZ = 960;
+    for (let cz = -1; cz <= 1; cz++) {
+      for (let cx = -1; cx <= 1; cx++) chunkCoords.push([cx, cz]);
     }
   } else {
-    const ctrlPts = roadNodes.map((n) => new THREE.Vector3(n.x, 0, n.z));
-    const curve = new THREE.CatmullRomCurve3(ctrlPts, roadClosed, "centripetal", 0.5);
-    const sampleCount = roadClosed ? 220 : 180;
-    roadSamples = curve.getSpacedPoints(sampleCount);
+    worldSpanX = 640;
+    worldSpanZ = 640;
+    for (let cz = -1; cz <= 0; cz++) {
+      for (let cx = -1; cx <= 0; cx++) chunkCoords.push([cx, cz]);
+    }
+  }
 
-    const minRoadY = WATER_LEVEL + 1.0;
-    let smoothY = roadSamples.map((p) =>
-      mode === "c12" ? 3.0 : Math.max(minRoadY, sampleGridHeight(p.x, p.z)),
-    );
-    const passes = mode === "racetrack" ? 8 : 5;
-    const len = smoothY.length;
-    for (let pass = 0; pass < passes; pass++) {
-      const next = new Array<number>(len);
-      for (let i = 0; i < len; i++) {
-        let acc = 0;
-        let count = 0;
-        for (let k = -4; k <= 4; k++) {
-          const idx = roadClosed
-            ? (i + k + len) % len
-            : Math.max(0, Math.min(len - 1, i + k));
-          acc += smoothY[idx];
-          count++;
+  // Reusable 1-cell padded height buffer for exact seamless cross-chunk central-difference normals
+  const padStride = chunkVerts + 2;
+  const paddedH = new Float32Array(padStride * padStride);
+  const stepM = chunkSize / chunkSegs;
+  const twoStepM = stepM * 2;
+
+  const chunks: TerrainChunkBuilt[] = chunkCoords.map(([cx, cz]) => {
+    const originX = cx * chunkSize;
+    const originZ = cz * chunkSize;
+    const total = chunkVerts * chunkVerts;
+    const heights = new Float32Array(total);
+    const normals = new Float32Array(total * 3);
+    const roadMask = new Float32Array(total);
+    const biomeData = new Float32Array(total * 4);
+
+    for (let pi = 0; pi < padStride; pi++) {
+      const z = originZ + (pi - 1) * stepM;
+      const pRow = pi * padStride;
+      const inRow = pi >= 1 && pi <= chunkVerts;
+      const vi = pi - 1;
+
+      for (let pj = 0; pj < padStride; pj++) {
+        const x = originX + (pj - 1) * stepM;
+        evaluateSurfaceInto(x, z, _surfScratch);
+        paddedH[pRow + pj] = _surfScratch.h;
+
+        if (inRow && pj >= 1 && pj <= chunkVerts) {
+          const vj = pj - 1;
+          const idx = vi * chunkVerts + vj;
+          heights[idx] = _surfScratch.h;
+          roadMask[idx] = _surfScratch.roadMask;
+          const bOff = idx * 4;
+          biomeData[bOff] = _surfScratch.desert;
+          biomeData[bOff + 1] = _surfScratch.oasis;
+          biomeData[bOff + 2] = _surfScratch.lake;
+          biomeData[bOff + 3] = _surfScratch.snow;
         }
-        next[i] = Math.max(minRoadY, acc / count);
       }
-      smoothY = next;
     }
-    for (let i = 0; i < len; i++) roadSamples[i].y = smoothY[i];
-  }
 
-  gradeSplineIntoTerrain(roadSamples, roadHalfWidth, 5.4, heights, roadMask);
+    // Exact C1 central-difference smooth normals across chunk borders
+    for (let i = 0; i < chunkVerts; i++) {
+      const pi = i + 1;
+      const pRow = pi * padStride;
+      const vRow = i * chunkVerts;
+      for (let j = 0; j < chunkVerts; j++) {
+        const pj = j + 1;
+        const hL = paddedH[pRow + (pj - 1)];
+        const hR = paddedH[pRow + (pj + 1)];
+        const hD = paddedH[(pi - 1) * padStride + pj];
+        const hU = paddedH[(pi + 1) * padStride + pj];
 
-  // Island Causeway Bridge & Portal linking Home Hub Island -> Forever Highway ("The Long Drive")
-  const causewaySamples: THREE.Vector3[] = [];
-  let portalPose: { pos: [number, number, number]; rotY: number } | null = null;
-  if (mode === "island" && roadSamples.length > 0) {
-    const start = roadSamples[0];
-    const end = new THREE.Vector3(0, WATER_LEVEL + 2.4, -108);
-    for (let i = 0; i <= 28; i++) {
-      const t = i / 28;
-      causewaySamples.push(
-        new THREE.Vector3(
-          start.x + (end.x - start.x) * t,
-          start.y + (end.y - start.y) * smoothstep(0, 1, t),
-          start.z + (end.z - start.z) * t,
-        ),
-      );
+        const dhdx = (hR - hL) / twoStepM;
+        const dhdz = (hU - hD) / twoStepM;
+        const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
+
+        const nOff = (vRow + j) * 3;
+        normals[nOff] = -dhdx * invLen;
+        normals[nOff + 1] = invLen;
+        normals[nOff + 2] = -dhdz * invLen;
+      }
     }
-    gradeSplineIntoTerrain(causewaySamples, C12_ROAD_HALF_WIDTH, 4.2, heights, roadMask);
-    portalPose = { pos: [end.x, end.y, end.z], rotY: 0 };
-  }
 
-  const roadLike = externalRoadPlugin ?? createSplineRoadLike(roadSamples, roadHalfWidth, roadClosed);
+    return {
+      key: `${cx}_${cz}`,
+      cx,
+      cz,
+      size: chunkSize,
+      segments: chunkSegs,
+      centerX: originX + chunkSize * 0.5,
+      centerZ: originZ + chunkSize * 0.5,
+      heights,
+      rapierHeights: transposeHeightfield(heights, chunkSegs),
+      normals,
+      roadMask,
+      biomeData,
+    };
+  });
 
-  // @khr3/c12 Procedural Settlement + Stamped SimCity C12 Buildings
+  // 3. Inland Hydrological Basins (Alpine Lake + Artesian Desert Oasis) & Boat Berth
+  const inlandWaters: InlandWaterBody[] =
+    mode === "island"
+      ? [
+          {
+            id: "alpine-lake",
+            centerX: -880,
+            centerZ: 360,
+            spanX: 1120,
+            spanZ: 940,
+            rx: 470,
+            rz: 390,
+            levelY: LAKE_WATER_LEVEL,
+            segments: 136,
+            style: "lake",
+          },
+          {
+            id: "desert-oasis",
+            centerX: 920,
+            centerZ: 540,
+            spanX: 430,
+            spanZ: 380,
+            rx: 170,
+            rz: 150,
+            levelY: OASIS_WATER_LEVEL,
+            segments: 96,
+            style: "oasis",
+          },
+        ]
+      : [];
+
+  const boatSpawn: { pos: [number, number, number]; rotY: number } | null =
+    mode === "island" ? { pos: [320, WATER_LEVEL + 0.55, 2240], rotY: 0.25 } : null;
+
+  // 4. Settlements & Explicit User-Stamped Zones Only (zero unsolicited props on Island!)
   const c12Pieces: PlacedPiece[] = [];
-  if (mode === "c12") {
-    const settlement = planSettlement(roadLike, "town", baseSeedInt, { setback: 3 });
-    for (const p of settlement.pieces) {
-      c12Pieces.push(p);
-    }
-  }
-
-  const effectiveRawZones: Array<Extract<MapOp, { t: "zone" }>> =
-    rawZones.length > 0
-      ? rawZones
-      : mode === "island"
-        ? [
-            {
-              id: "hub-khr3-c12",
-              t: "zone",
-              code: "KHR3-C12",
-              x: 24,
-              z: 18,
-              rot: Math.atan2(-24, -18),
-              r: 14,
-            },
-          ]
-        : [];
-
   const zones: ZonePlacement[] = [];
-  for (const zop of effectiveRawZones) {
-    if (zop.code === "C12") {
-      // Snap to 0.25m C12 lattice and 30-deg SO(3) yaw (0..11)
-      const baseY = mode === "c12" ? 3.0 : Math.max(WATER_LEVEL + 1.2, Math.round(sampleGridHeight(zop.x, zop.z) * 4) / 4);
-      const xSteps = Math.round(zop.x / 0.25);
-      const zSteps = Math.round(zop.z / 0.25);
-      const ySteps = Math.round(baseY / 0.25);
-      const yawIdx = (((Math.round((zop.rot / (Math.PI / 6))) % 12) + 12) % 12);
-      const storeys = 1 + (Math.abs(xSteps + zSteps) % 3);
-      const bldg = buildFootprint(zop.id, latticePose(xSteps - 6, zSteps - 6, yawIdx, ySteps), 2, 2, storeys);
-      for (const p of bldg.pieces) c12Pieces.push(p);
 
-      // Level terrain pad under stamped C12 building
-      const padR = 8.5;
-      const outerR = 13.5;
-      const minX = Math.max(0, Math.floor((zop.x - outerR + half) / step));
-      const maxX = Math.min(GRID_RES, Math.ceil((zop.x + outerR + half) / step));
-      const minZ = Math.max(0, Math.floor((zop.z - outerR + half) / step));
-      const maxZ = Math.min(GRID_RES, Math.ceil((zop.z + outerR + half) / step));
-      for (let iz = minZ; iz <= maxZ; iz++) {
-        const wz = -half + iz * step;
-        for (let ix = minX; ix <= maxX; ix++) {
-          const wx = -half + ix * step;
-          const dist = Math.hypot(wx - zop.x, wz - zop.z);
-          if (dist >= outerR) continue;
-          const blend = 1.0 - smoothstep(padR, outerR, dist);
-          const idx = iz * VERTS + ix;
-          heights[idx] = heights[idx] * (1 - blend) + baseY * blend;
-          zoneMask[idx] = Math.max(zoneMask[idx], blend);
-        }
-      }
-      continue;
-    }
-
-    const baseY = Math.max(WATER_LEVEL + 1.4, sampleGridHeight(zop.x, zop.z));
-    zones.push({ id: zop.id, code: zop.code, x: zop.x, z: zop.z, y: baseY, rot: zop.rot, r: zop.r });
-
-    const padR = zop.r;
-    const outerR = padR + 7.0;
-    const cosR = Math.cos(-zop.rot);
-    const sinR = Math.sin(-zop.rot);
-    const minX = Math.max(0, Math.floor((zop.x - outerR + half) / step));
-    const maxX = Math.min(GRID_RES, Math.ceil((zop.x + outerR + half) / step));
-    const minZ = Math.max(0, Math.floor((zop.z - outerR + half) / step));
-    const maxZ = Math.min(GRID_RES, Math.ceil((zop.z + outerR + half) / step));
-
-    for (let iz = minZ; iz <= maxZ; iz++) {
-      const wz = -half + iz * step;
-      for (let ix = minX; ix <= maxX; ix++) {
-        const wx = -half + ix * step;
-        const dx = wx - zop.x;
-        const dz = wz - zop.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist >= outerR) continue;
-
-        const blend = 1.0 - smoothstep(padR * 0.74, outerR, dist);
-        const idx = iz * VERTS + ix;
-        const lx = dx * cosR - dz * sinR;
-        const lz = dx * sinR + dz * cosR;
-
-        let targetH = baseY;
-        if ((zop.code === "KHR3" || zop.code === "KHR3-C12") && lz < -1.5 && Math.abs(lx) < 4.8) {
-          targetH = baseY - smoothstep(-1.5, -padR * 0.85, lz) * (zop.code === "KHR3-C12" ? 6.2 : 4.2);
-        } else if (zop.code === "SHAFT" && dist < padR * 0.45) {
-          targetH = baseY - 7.5 * (1 - dist / (padR * 0.45));
-        }
-
-        heights[idx] = heights[idx] * (1 - blend) + targetH * blend;
-        zoneMask[idx] = Math.max(zoneMask[idx], blend);
+  if (mode === "c12" && primaryRoad) {
+    const settlement = planSettlement(primaryRoad, "city_small", seedInt, { setback: 3 });
+    c12Pieces.push(...settlement.pieces);
+    const crossRoad = roadFromPoints(
+      [
+        [-310, 6.4, -140],
+        [-160, 6.4, -140],
+        [-10, 6.4, -140],
+      ],
+      C12_ROAD_HALF_WIDTH,
+      3.0,
+    );
+    const crossSettlement = planSettlement(crossRoad, "town", childSeed(seedInt, "cross"), {
+      setback: 4,
+    });
+    c12Pieces.push(...crossSettlement.pieces);
+  } else if (mode === "highway") {
+    for (let cz = activeChunkZ - 1; cz <= activeChunkZ + 3; cz++) {
+      if (((cz % 3) + 3) % 3 === 1) {
+        const outpostZ = cz * CHUNK_SIZE + 160;
+        const hwyX = evaluateInfiniteHighwayX(seedInt, outpostZ);
+        const hwyY = evaluateInfiniteHighwayY(seedInt, outpostZ);
+        const gx = hwyX + 20;
+        zones.push({
+          id: `hwy-garage-${cz}`,
+          code: "BUNKER",
+          x: gx,
+          y: evaluateSurfaceInto(gx, outpostZ, _surfScratch).h,
+          z: outpostZ,
+          rot: -Math.PI * 0.5,
+          r: 12,
+        });
+        const lotXSteps = Math.round((hwyX - 24) / 0.25);
+        const lotZSteps = Math.round(outpostZ / 0.25);
+        const lotYSteps = Math.round(hwyY / 0.25);
+        const motel = buildFootprint(
+          `hwy-motel-${cz}`,
+          latticePose(lotXSteps, lotZSteps, 3, lotYSteps),
+          3,
+          2,
+          2,
+        );
+        c12Pieces.push(...motel.pieces);
       }
     }
   }
 
-  const c12Batches = c12Pieces.length > 0 ? instanceBatches(c12Pieces) : [];
-
-  // Deterministic biome clutter (outside road, zone, and C12 urban core)
-  const trees: ClutterInstance[] = [];
-  const boulders: ClutterInstance[] = [];
-  if (mode !== "c12") {
-    const clutterRng = mulberry32(childSeed(baseSeedInt, `clutter-${Math.round(scrollZ)}`));
-    const treeAttempts = mode === "island" ? 300 : mode === "racetrack" ? 180 : 120;
-    for (let i = 0; i < treeAttempts; i++) {
-      const wx = (clutterRng() - 0.5) * (MAP_SIZE * 0.9);
-      const wz = (clutterRng() - 0.5) * (MAP_SIZE * 0.9);
-      const fx = Math.round(((wx + half) / MAP_SIZE) * GRID_RES);
-      const fz = Math.round(((wz + half) / MAP_SIZE) * GRID_RES);
-      const idx = Math.max(0, Math.min(VERTS * VERTS - 1, fz * VERTS + fx));
-      if (roadMask[idx] > 0.04 || zoneMask[idx] > 0.04) continue;
-
-      const y = sampleGridHeight(wx, wz);
-      const slope =
-        Math.hypot(sampleGridHeight(wx + 1.5, wz) - y, sampleGridHeight(wx, wz + 1.5) - y) / 1.5;
-
-      if (mode !== "highway" && y > WATER_LEVEL + 2.4 && y < 21.5 && slope < 0.55) {
-        trees.push({
-          x: wx,
-          y,
-          z: wz,
-          scale: 0.8 + clutterRng() * 0.45,
-          rotY: clutterRng() * Math.PI * 2,
-          tint: (clutterRng() - 0.5) * 0.14,
-        });
-      } else if (mode === "highway" && Math.abs(wx) > 16 && y > 3.0 && y < 14.0 && slope < 0.45) {
-        trees.push({
-          x: wx,
-          y,
-          z: wz,
-          scale: 0.65 + clutterRng() * 0.35,
-          rotY: clutterRng() * Math.PI * 2,
-          tint: 0.08 + clutterRng() * 0.1,
-        });
-      }
-    }
-
-    for (let i = 0; i < 130; i++) {
-      const wx = (clutterRng() - 0.5) * (MAP_SIZE * 0.92);
-      const wz = (clutterRng() - 0.5) * (MAP_SIZE * 0.92);
-      const fx = Math.round(((wx + half) / MAP_SIZE) * GRID_RES);
-      const fz = Math.round(((wz + half) / MAP_SIZE) * GRID_RES);
-      const idx = Math.max(0, Math.min(VERTS * VERTS - 1, fz * VERTS + fx));
-      if (roadMask[idx] > 0.06 || zoneMask[idx] > 0.06) continue;
-      const y = sampleGridHeight(wx, wz);
-      if (y > WATER_LEVEL - 0.3 && y < 26.0) {
-        boulders.push({
-          x: wx,
-          y: y - 0.15,
-          z: wz,
-          scale: 0.7 + clutterRng() * 1.2,
-          rotY: clutterRng() * Math.PI * 2,
-          tint: (clutterRng() - 0.5) * 0.12,
-        });
-      }
+  for (const zo of zoneOps) {
+    const groundY = evaluateSurfaceInto(zo.x, zo.z, _surfScratch).h;
+    if (zo.code === "C12") {
+      const xSteps = Math.round(zo.x / SIDE_METRES) * 12;
+      const zSteps = Math.round(zo.z / SIDE_METRES) * 12;
+      const ySteps = Math.round(groundY / 0.25);
+      const yaw = (((zo.yawStep ?? 0) % 12) + 12) % 12;
+      const b = buildFootprint(
+        zo.id,
+        latticePose(xSteps, zSteps, yaw, ySteps),
+        zo.w ?? 3,
+        zo.dCells ?? 3,
+        zo.storeys ?? 3,
+      );
+      c12Pieces.push(...b.pieces);
+    } else {
+      zones.push({
+        id: zo.id,
+        code: zo.code,
+        x: zo.x,
+        y: groundY,
+        z: zo.z,
+        rot: zo.rot,
+        r: zo.r,
+      });
     }
   }
 
-  const rapierHeights = transposeHeightfieldForRapier(heights, GRID_RES, GRID_RES);
-  const sp = roadSamples[Math.floor(roadSamples.length * 0.5)] ?? new THREE.Vector3(0, 4, 0);
-  const spawnPoint: [number, number, number] = [sp.x, sp.y + 1.8, sp.z];
+  // 5. Spawn Point: Scenic desert-oasis crest overlooking the Oasis, Lake, and Snowy Massif
+  let spawnPoint: [number, number, number] = [0, 8, 0];
+  if (mode === "island") {
+    const spX = 680;
+    const spZ = 420;
+    const spY = evaluateSurfaceInto(spX, spZ, _surfScratch).h;
+    spawnPoint = [spX, spY + 1.8, spZ];
+  } else if (mode === "highway") {
+    const z0 = activeChunkZ * CHUNK_SIZE + 24;
+    spawnPoint = [
+      evaluateInfiniteHighwayX(seedInt, z0),
+      evaluateInfiniteHighwayY(seedInt, z0) + 1.8,
+      z0,
+    ];
+  } else if (primaryRoad) {
+    const s = primaryRoad.at(16);
+    spawnPoint = [s.pos[0], s.pos[1] + 1.8, s.pos[2]];
+  }
 
   return {
-    heights,
-    roadMask,
-    zoneMask,
-    rapierHeights,
-    roadSamples,
+    chunks,
+    worldSpanX,
+    worldSpanZ,
+    inlandWaters,
+    road: primaryRoad,
+    roadSamples: roadIndex?.samples ?? [],
     roadHalfWidth,
     roadClosed,
-    roadLike,
     roadNodes,
-    causewaySamples,
-    portalPose,
-    c12Batches,
-    zones,
-    trees,
-    boulders,
+    causeway: null,
+    portalPose: null,
+    boatSpawn,
     spawnPoint,
+    zones,
+    c12Batches: instanceBatches(c12Pieces),
+    trees: [],
+    boulders: [],
+    sampleSeabedOrGround: (x, z) => evaluateSurfaceInto(x, z, _surfScratch).h,
   };
 }
 
+/** Builds upward-facing (+Y normal) smooth road ribbon `BufferGeometry`. */
 export function buildRoadRibbonGeometry(
-  samples: readonly THREE.Vector3[],
+  samples: ReadonlyArray<{ x: number; y: number; z: number; tx: number; tz: number }>,
   halfWidth: number,
   closed: boolean,
 ): THREE.BufferGeometry {
-  const n = samples.length;
-  const positions = new Float32Array(n * 2 * 3);
-  const normals = new Float32Array(n * 2 * 3);
-  const uvs = new Float32Array(n * 2 * 2);
+  const geo = new THREE.BufferGeometry();
+  if (samples.length < 2) return geo;
+
+  const count = samples.length;
+  const positions = new Float32Array(count * 2 * 3);
+  const uvs = new Float32Array(count * 2 * 2);
   const indices: number[] = [];
 
-  const up = new THREE.Vector3(0, 1, 0);
-  const tangent = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  let distAccum = 0;
-
-  for (let i = 0; i < n; i++) {
-    const prev = samples[i === 0 ? (closed ? n - 2 : 0) : i - 1];
-    const curr = samples[i];
-    const next = samples[i === n - 1 ? (closed ? 1 : n - 1) : i + 1];
-    if (i > 0) distAccum += curr.distanceTo(samples[i - 1]);
-
-    tangent.subVectors(next, prev).normalize();
-    side.crossVectors(up, tangent).normalize();
-
-    const yLift = curr.y + 0.09;
-    const vIdx = i * 2;
-    positions[vIdx * 3] = curr.x - side.x * halfWidth;
-    positions[vIdx * 3 + 1] = yLift;
-    positions[vIdx * 3 + 2] = curr.z - side.z * halfWidth;
-
-    positions[(vIdx + 1) * 3] = curr.x + side.x * halfWidth;
-    positions[(vIdx + 1) * 3 + 1] = yLift;
-    positions[(vIdx + 1) * 3 + 2] = curr.z + side.z * halfWidth;
-
-    normals[vIdx * 3 + 1] = 1;
-    normals[(vIdx + 1) * 3 + 1] = 1;
-
-    uvs[vIdx * 2] = 0;
-    uvs[vIdx * 2 + 1] = distAccum * 0.14;
-    uvs[(vIdx + 1) * 2] = 1;
-    uvs[(vIdx + 1) * 2 + 1] = distAccum * 0.14;
-
-    if (i < n - 1) {
-      const a = vIdx;
-      const b = vIdx + 1;
-      const c = vIdx + 2;
-      const d = vIdx + 3;
-      indices.push(a, c, b, b, c, d);
+  let arc = 0;
+  for (let i = 0; i < count; i++) {
+    const cur = samples[i];
+    if (i > 0) {
+      const prev = samples[i - 1];
+      arc += Math.hypot(cur.x - prev.x, cur.z - prev.z);
     }
+    const lx = cur.tz;
+    const lz = -cur.tx;
+    const lift = cur.y + 0.24;
+
+    const vBase = i * 6;
+    positions[vBase] = cur.x + lx * halfWidth;
+    positions[vBase + 1] = lift;
+    positions[vBase + 2] = cur.z + lz * halfWidth;
+
+    positions[vBase + 3] = cur.x - lx * halfWidth;
+    positions[vBase + 4] = lift;
+    positions[vBase + 5] = cur.z - lz * halfWidth;
+
+    const uBase = i * 4;
+    uvs[uBase] = 0;
+    uvs[uBase + 1] = arc / (halfWidth * 2.2);
+    uvs[uBase + 2] = 1;
+    uvs[uBase + 3] = arc / (halfWidth * 2.2);
   }
 
-  const geo = new THREE.BufferGeometry();
+  const segs = closed ? count - 1 : count - 1;
+  for (let i = 0; i < segs; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = (i + 1) * 2;
+    const d = c + 1;
+    indices.push(a, b, c, b, d, c);
+  }
+
   geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
   geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }

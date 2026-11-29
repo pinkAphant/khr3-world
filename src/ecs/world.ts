@@ -1,7 +1,7 @@
 import { createWorld, trait, type Entity } from "koota";
 import { create } from "zustand";
-import type { MapOp, MapTopology, ShaderStyle, ZoneCode } from "../types/protocol";
-import { randomSeed, sanitizeSeed } from "../core/kolmogorov";
+import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import { randomSeed, sanitizeSeed, type IslandFocusId } from "../core/kolmogorov";
 
 /* ── Koota ECS Traits (High-Frequency Simulation Entities) ──────────────── */
 export const PeerTag = trait();
@@ -69,9 +69,7 @@ export function removePeer(id: string) {
   ecsWorld.query(PeerTag, PeerMeta).forEach((entity) => {
     if (entity.get(PeerMeta)?.id === id) toDestroy.push(entity);
   });
-  for (const entity of toDestroy) {
-    entity.destroy();
-  }
+  for (const entity of toDestroy) entity.destroy();
 }
 
 export function clearAllPeers() {
@@ -79,9 +77,7 @@ export function clearAllPeers() {
   ecsWorld.query(PeerTag).forEach((entity) => {
     toDestroy.push(entity);
   });
-  for (const entity of toDestroy) {
-    entity.destroy();
-  }
+  for (const entity of toDestroy) entity.destroy();
 }
 
 export function makeOpId(): string {
@@ -90,20 +86,22 @@ export function makeOpId(): string {
 
 /* ── Zustand Store (Coarse Editor Controls + Kolmogorov Op Log) ─────────── */
 export type EditorTool = "view" | "raise" | "lower" | "road" | "zone" | "play";
-export type DriveMode = "foot" | "car";
+export type DriveMode = "foot" | "car" | "boat";
 
 interface EditorState {
   seed: string;
   mode: MapTopology;
   tool: EditorTool;
   driveMode: DriveMode;
-  shaderStyle: ShaderStyle;
+  islandFocus: IslandFocusId;
+  focusNonce: number;
   brushRadius: number;
   brushStrength: number;
   zonePreset: ZoneCode;
+  c12Yaw: number; // 0..11 (30 deg SO(3) steps)
   ops: MapOp[];
   seenOpIds: Record<string, true>;
-  scrollZ: number;
+  activeChunkZ: number;
   peerCount: number;
   wsConnected: boolean;
   hudCollapsed: boolean;
@@ -117,18 +115,19 @@ interface EditorState {
   toggleHudCollapsed: () => void;
   setTool: (tool: EditorTool) => void;
   setDriveMode: (dm: DriveMode) => void;
-  toggleDriveMode: () => void;
-  setShaderStyle: (style: ShaderStyle) => void;
+  cycleDriveMode: () => void;
+  setIslandFocus: (focus: IslandFocusId) => void;
   setZonePreset: (z: ZoneCode) => void;
+  stepC12Yaw: (delta: number) => void;
   stepBrushRadius: (delta: number) => void;
   setSeed: (raw: string, broadcast?: boolean) => void;
   rerollSeed: () => void;
   setMode: (mode: MapTopology, broadcast?: boolean) => void;
+  setActiveChunkZ: (cz: number) => void;
   pushOp: (op: MapOp, fromNetwork?: boolean) => void;
   undoLastOp: () => void;
   applySnapshot: (seed: string, mode: MapTopology, ops: MapOp[]) => void;
   bumpCollider: () => void;
-  advanceScrollZ: (dz: number) => void;
   triggerGlbExport: () => void;
 }
 
@@ -137,13 +136,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   mode: "island",
   tool: "view",
   driveMode: "car",
-  shaderStyle: "dcps2",
-  brushRadius: 14,
-  brushStrength: 1.45,
+  islandFocus: "overview",
+  focusNonce: 0,
+  brushRadius: 48,
+  brushStrength: 8.5,
   zonePreset: "C12",
+  c12Yaw: 0,
   ops: [],
   seenOpIds: {},
-  scrollZ: 0,
+  activeChunkZ: 0,
   peerCount: 1,
   wsConnected: false,
   hudCollapsed: false,
@@ -157,11 +158,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   toggleHudCollapsed: () => set((s) => ({ hudCollapsed: !s.hudCollapsed })),
   setTool: (tool) => set({ tool }),
   setDriveMode: (driveMode) => set({ driveMode }),
-  toggleDriveMode: () => set((s) => ({ driveMode: s.driveMode === "car" ? "foot" : "car" })),
-  setShaderStyle: (shaderStyle) => set({ shaderStyle }),
+  cycleDriveMode: () =>
+    set((s) => {
+      const hasWater = s.mode === "island" || s.mode === "planet";
+      if (s.driveMode === "car") return { driveMode: hasWater ? "boat" : "foot" };
+      if (s.driveMode === "boat") return { driveMode: "foot" };
+      return { driveMode: "car" };
+    }),
+  setIslandFocus: (islandFocus) =>
+    set((s) => ({
+      islandFocus,
+      focusNonce: s.focusNonce + 1,
+      tool: s.tool === "play" ? "view" : s.tool,
+    })),
   setZonePreset: (zonePreset) => set({ zonePreset }),
+  stepC12Yaw: (delta) => set((s) => ({ c12Yaw: (((s.c12Yaw + delta) % 12) + 12) % 12 })),
   stepBrushRadius: (delta) =>
-    set((s) => ({ brushRadius: Math.max(4, Math.min(48, s.brushRadius + delta)) })),
+    set((s) => ({ brushRadius: Math.max(12, Math.min(240, s.brushRadius + delta)) })),
 
   setSeed: (raw, broadcast = true) => {
     const clean = sanitizeSeed(raw);
@@ -175,17 +188,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       seed: clean,
       ops: [],
       seenOpIds: { [resetOp.id]: true },
-      scrollZ: 0,
+      activeChunkZ: 0,
       colliderVersion: s.colliderVersion + 1,
     }));
-    if (broadcast && clean.length === 8) {
-      get().netSendOp?.(resetOp);
-    }
+    if (broadcast && clean.length === 8) get().netSendOp?.(resetOp);
   },
 
   rerollSeed: () => {
-    const next = randomSeed();
-    get().setSeed(next, true);
+    get().setSeed(randomSeed(), true);
   },
 
   setMode: (mode, broadcast = true) => {
@@ -199,15 +209,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => ({
       seed: cleanSeed,
       mode,
+      tool: mode === "island" && s.tool === "road" ? "view" : s.tool,
+      driveMode:
+        s.driveMode === "boat" && mode !== "island" && mode !== "planet"
+          ? "car"
+          : s.driveMode,
       ops: [],
       seenOpIds: { [resetOp.id]: true },
-      scrollZ: 0,
+      activeChunkZ: 0,
       colliderVersion: s.colliderVersion + 1,
     }));
-    if (broadcast) {
-      get().netSendOp?.(resetOp);
-    }
+    if (broadcast) get().netSendOp?.(resetOp);
   },
+
+  setActiveChunkZ: (cz) =>
+    set((s) => (s.activeChunkZ === cz ? s : { activeChunkZ: cz })),
 
   pushOp: (op, fromNetwork = false) => {
     if (get().seenOpIds[op.id]) return;
@@ -218,7 +234,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         mode: op.mode,
         ops: [],
         seenOpIds: { [op.id]: true },
-        scrollZ: 0,
+        activeChunkZ: 0,
         colliderVersion: s.colliderVersion + 1,
       }));
       if (!fromNetwork) get().netSendOp?.(op);
@@ -272,13 +288,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       mode,
       ops,
       seenOpIds: seen,
-      scrollZ: 0,
+      activeChunkZ: 0,
       colliderVersion: s.colliderVersion + 1,
     }));
   },
 
   bumpCollider: () => set((s) => ({ colliderVersion: s.colliderVersion + 1 })),
-  advanceScrollZ: (dz) =>
-    set((s) => ({ scrollZ: s.scrollZ + dz, colliderVersion: s.colliderVersion + 1 })),
   triggerGlbExport: () => set((s) => ({ exportGlbNonce: s.exportGlbNonce + 1 })),
 }));
