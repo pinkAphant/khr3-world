@@ -1,0 +1,71 @@
+{
+  "name": "@khr3/world",
+  "version": "0.1.0",
+  "description": "KHR3 Flat or Custom Gravity World — Landscape Biomes, Roads, HD Terrain & Water for Three.js / PMNDRS / R3F / Ecctrl",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && vite build && tsc -p tsconfig.build.json"
+  },
+  "peerDependencies": {
+    "@dimforge/rapier3d-compat": "^0.19.2",
+    "@khr3/c12": ">=0.4.0",
+    "@khr3/core": ">=0.2.17",
+    "@pinkaphant/ecctrl": ">=2.0.4-beta.6",
+    "@pinkaphant/kolmo": ">=0.8.0",
+    "@react-three/fiber": "^9.0.0",
+    "@react-three/rapier": "^2.2.0",
+    "koota": "^0.6.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": ">=0.184.0"
+  },
+  "devDependencies": {
+    "@dimforge/rapier3d-compat": "0.19.2",
+    "@khr3/c12": "^0.4.0",
+    "@khr3/core": "^0.2.17",
+    "@pinkaphant/ecctrl": "2.0.4-beta.6",
+    "@pinkaphant/kolmo": "^0.8.0",
+    "@react-three/drei": "^10.7.7",
+    "@react-three/fiber": "^9.6.1",
+    "@react-three/rapier": "^2.2.0",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.2.16",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.184.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "koota": "^0.6.6",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "three": "^0.184.0",
+    "three-mesh-bvh": "^0.9.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.3",
+    "vite": "^8.3.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pinkAphant/khr3-world.git"
+  }
+}
