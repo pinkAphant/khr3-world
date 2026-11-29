@@ -55,6 +55,16 @@ export {
   type BuiltPlanetoidMesh,
 } from "./core/planetoids";
 
+export {
+  MATH_CAR_SPECS,
+  MATH_CAR_TUNE,
+  createMathCarTemplateBundle,
+  acquireMathCarInstance,
+  buildParametricSpeedboatGroup,
+  buildExplorerSuitGroup,
+  type MathCarInstance,
+} from "./core/mathCar";
+
 export type {
   MapTopology,
   ZoneCode,

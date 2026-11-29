@@ -3,189 +3,82 @@ import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { CuboidCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import { Ecctrl, type EcctrlHandle } from "@pinkaphant/ecctrl";
-import {
-  EcctrlVehicle,
-  ShapeCastWheel,
-  type EcctrlVehicleHandle,
-} from "@pinkaphant/ecctrl/vehicle";
+import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import {
   EcctrlCameraControls,
   type EcctrlCameraControlsHandle,
 } from "@pinkaphant/ecctrl/camera";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
+import { KhrVehicle, type KhrVehicleJointsHandle } from "@khr3/core/vehicle";
 import { useQuery } from "koota/react";
 import type { Entity } from "koota";
 import { CHUNK_SIZE, LAKE_WATER_LEVEL, OASIS_WATER_LEVEL, WATER_LEVEL } from "../core/kolmogorov";
+import {
+  acquireMathCarInstance,
+  buildExplorerSuitGroup,
+  buildParametricSpeedboatGroup,
+} from "../core/mathCar";
 import { getPlanetoidSpecs } from "../core/planetoids";
-import { stepWatercraftHydrodynamics } from "../core/water";
-import { PeerMeta, PeerPose, PeerTag, useEditorStore } from "../ecs/world";
+import { evaluateWaveDisplacement, stepWatercraftHydrodynamics } from "../core/water";
+import {
+  PeerMeta,
+  PeerPose,
+  PeerTag,
+  useEditorStore,
+  vehicleTelemetrySink,
+} from "../ecs/world";
 import type { PartySyncHandle } from "../net/usePartySync";
 
-/** Composite 6-part flat-shaded explorer rig */
+/** Smooth parametric articulated explorer suit (zero BoxGeometry / zero flatShading) */
 function ExplorerAvatarMesh({ suitColor }: { suitColor: string }) {
-  return (
-    <group position={[0, -0.55, 0]}>
-      <mesh position={[0, 0.72, 0]} castShadow>
-        <capsuleGeometry args={[0.26, 0.44, 4, 8]} />
-        <meshStandardMaterial color={suitColor} roughness={0.65} metalness={0.12} flatShading />
-      </mesh>
-      <mesh position={[0, 0.78, -0.22]} castShadow>
-        <boxGeometry args={[0.34, 0.42, 0.18]} />
-        <meshStandardMaterial color="#334155" roughness={0.48} metalness={0.42} flatShading />
-      </mesh>
-      <mesh position={[0, 1.24, 0]} castShadow>
-        <icosahedronGeometry args={[0.22, 1]} />
-        <meshStandardMaterial color="#f1f5f9" roughness={0.32} metalness={0.25} flatShading />
-      </mesh>
-      <mesh position={[0, 1.24, 0.17]}>
-        <boxGeometry args={[0.28, 0.12, 0.1]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.15} metalness={0.85} flatShading />
-      </mesh>
-      <mesh position={[-0.12, 0.16, 0.04]} castShadow>
-        <boxGeometry args={[0.14, 0.24, 0.24]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.85} metalness={0.1} flatShading />
-      </mesh>
-      <mesh position={[0.12, 0.16, 0.04]} castShadow>
-        <boxGeometry args={[0.14, 0.24, 0.24]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.85} metalness={0.1} flatShading />
-      </mesh>
-    </group>
-  );
+  const asset = useMemo(() => buildExplorerSuitGroup(suitColor), [suitColor]);
+  useEffect(() => () => asset.dispose(), [asset]);
+  return <primitive object={asset.group} />;
 }
 
-/** Composite 8-part flat-shaded rally coupe body (faces +Z, left +X) */
-function RallyCarChassisMesh() {
-  return (
-    <group position={[0, 0.12, 0]}>
-      <mesh position={[0, 0.34, 0]} castShadow receiveShadow>
-        <boxGeometry args={[1.76, 0.46, 3.68]} />
-        <meshStandardMaterial color="#e11d48" roughness={0.42} metalness={0.35} flatShading />
-      </mesh>
-      <mesh position={[0, 0.76, -0.18]} castShadow>
-        <boxGeometry args={[1.46, 0.44, 1.82]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.25} metalness={0.72} flatShading />
-      </mesh>
-      <mesh position={[0, 0.99, -0.2]} castShadow>
-        <boxGeometry args={[1.38, 0.08, 1.62]} />
-        <meshStandardMaterial color="#f8fafc" roughness={0.38} metalness={0.25} flatShading />
-      </mesh>
-      <mesh position={[0, 0.18, 1.88]} castShadow>
-        <boxGeometry args={[1.82, 0.22, 0.24]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.75} metalness={0.2} flatShading />
-      </mesh>
-      <mesh position={[0, 0.88, -1.72]} castShadow>
-        <boxGeometry args={[1.68, 0.1, 0.34]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.5} metalness={0.45} flatShading />
-      </mesh>
-      <mesh position={[-0.58, 0.42, 1.86]}>
-        <boxGeometry args={[0.32, 0.16, 0.08]} />
-        <meshStandardMaterial
-          color="#fef08a"
-          emissive="#facc15"
-          emissiveIntensity={0.85}
-          flatShading
-        />
-      </mesh>
-      <mesh position={[0.58, 0.42, 1.86]}>
-        <boxGeometry args={[0.32, 0.16, 0.08]} />
-        <meshStandardMaterial
-          color="#fef08a"
-          emissive="#facc15"
-          emissiveIntensity={0.85}
-          flatShading
-        />
-      </mesh>
-      <mesh position={[0, 0.44, -1.86]}>
-        <boxGeometry args={[1.54, 0.14, 0.06]} />
-        <meshStandardMaterial
-          color="#ef4444"
-          emissive="#dc2626"
-          emissiveIntensity={0.75}
-          flatShading
-        />
-      </mesh>
-    </group>
-  );
-}
-
-function RallyWheelVisual() {
-  return (
-    <group rotation={[0, 0, Math.PI * 0.5]}>
-      <mesh castShadow>
-        <cylinderGeometry args={[0.38, 0.38, 0.26, 10]} />
-        <meshStandardMaterial color="#18181b" roughness={0.88} metalness={0.08} flatShading />
-      </mesh>
-      <mesh>
-        <cylinderGeometry args={[0.21, 0.21, 0.28, 8]} />
-        <meshStandardMaterial color="#cbd5e1" roughness={0.35} metalness={0.68} flatShading />
-      </mesh>
-    </group>
-  );
-}
-
-/** Composite 8-part flat-shaded Offshore V-Hull Speedboat (`docs/boats.md`, faces +Z) */
+/** Parametric C1 station-rib lofted Deep-V Offshore Speedboat */
 function SpeedboatHullMesh() {
-  const bowGeo = useMemo(() => {
-    const shape = new THREE.Shape();
-    shape.moveTo(0, 2.55);
-    shape.lineTo(1.02, 0.75);
-    shape.lineTo(1.02, -2.25);
-    shape.lineTo(-1.02, -2.25);
-    shape.lineTo(-1.02, 0.75);
-    shape.closePath();
-    const g = new THREE.ExtrudeGeometry(shape, { depth: 0.62, bevelEnabled: false });
-    g.rotateX(Math.PI * 0.5);
-    g.translate(0, 0.28, 0);
-    g.computeVertexNormals();
-    return g;
-  }, []);
+  const asset = useMemo(() => buildParametricSpeedboatGroup(), []);
+  useEffect(() => () => asset.dispose(), [asset]);
+  return <primitive object={asset.group} />;
+}
+
+/** Cloned @khr3/core KHR-GT380 mathematical coupe mounted on <KhrVehicle> */
+function MountedMathCar({
+  position,
+  vehicleRef,
+  jointsRef,
+  brakeMatRef,
+  reverseMatRef,
+}: {
+  position: [number, number, number];
+  vehicleRef: React.RefObject<EcctrlVehicleHandle | null>;
+  jointsRef: React.RefObject<KhrVehicleJointsHandle | null>;
+  brakeMatRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>;
+  reverseMatRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>;
+}) {
+  const instance = useMemo(() => acquireMathCarInstance(), []);
 
   useEffect(() => {
-    return () => bowGeo.dispose();
-  }, [bowGeo]);
+    brakeMatRef.current = instance.brakeMat;
+    reverseMatRef.current = instance.reverseMat;
+    return () => {
+      brakeMatRef.current = null;
+      reverseMatRef.current = null;
+      instance.dispose();
+    };
+  }, [instance, brakeMatRef, reverseMatRef]);
 
   return (
-    <group>
-      {/* Primary V-Chine Hull */}
-      <mesh geometry={bowGeo} castShadow receiveShadow>
-        <meshStandardMaterial color="#f8fafc" roughness={0.36} metalness={0.18} flatShading />
-      </mesh>
-      {/* Hull Racing Stripe & Keel Chine */}
-      <mesh position={[0, -0.34, -0.15]} castShadow>
-        <boxGeometry args={[1.42, 0.24, 4.1]} />
-        <meshStandardMaterial color="#0284c7" roughness={0.45} metalness={0.28} flatShading />
-      </mesh>
-      {/* Teak Cockpit Deck */}
-      <mesh position={[0, 0.31, -0.35]} receiveShadow>
-        <boxGeometry args={[1.66, 0.08, 3.1]} />
-        <meshStandardMaterial color="#92400e" roughness={0.78} metalness={0.06} flatShading />
-      </mesh>
-      {/* Angled Helm Windshield */}
-      <mesh position={[0, 0.66, 0.52]} rotation={[-0.42, 0, 0]} castShadow>
-        <boxGeometry args={[1.56, 0.48, 0.1]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.18} metalness={0.82} flatShading />
-      </mesh>
-      {/* Helm Console & Seat */}
-      <mesh position={[0, 0.54, -0.18]} castShadow>
-        <boxGeometry args={[1.18, 0.42, 0.56]} />
-        <meshStandardMaterial color="#334155" roughness={0.62} metalness={0.25} flatShading />
-      </mesh>
-      {/* Radar Arch / Roll Bar */}
-      <mesh position={[0, 1.05, -1.05]} castShadow>
-        <boxGeometry args={[1.68, 0.14, 0.26]} />
-        <meshStandardMaterial color="#e2e8f0" roughness={0.35} metalness={0.65} flatShading />
-      </mesh>
-      {/* Stern Outboard Motor Cowling */}
-      <mesh position={[0, 0.34, -2.42]} castShadow>
-        <boxGeometry args={[0.48, 0.68, 0.54]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.32} metalness={0.68} flatShading />
-      </mesh>
-      {/* Submerged Lower Unit Skeg */}
-      <mesh position={[0, -0.24, -2.38]}>
-        <boxGeometry args={[0.16, 0.56, 0.38]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.45} metalness={0.72} flatShading />
-      </mesh>
-    </group>
+    <KhrVehicle
+      ref={vehicleRef}
+      jointsRef={jointsRef}
+      bundle={instance.bundle}
+      position={position}
+      enableCustomGravity
+      gravityDirLerpSpeed={8}
+      canSleep={false}
+    />
   );
 }
 
@@ -221,18 +114,15 @@ interface PlayerRigProps {
 
 const _camTarget = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
+const _camTangentZ = new THREE.Vector3();
+const _camTangentX = new THREE.Vector3();
+const _refForward = new THREE.Vector3(0, 0, 1);
+const _refRight = new THREE.Vector3(1, 0, 0);
 const _smoothedUp = new THREE.Vector3(0, 1, 0);
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _uprightQuat = new THREE.Quaternion();
 const _boatPosVec = new THREE.Vector3();
-
-const CAR_CONFIG = {
-  engineHorsepower: 34,
-  engineMaxRPM: 6800,
-  gearRatios: [12, 7.8, 5.1],
-  finalDriveRatio: 1.05,
-  maxSteerAngle: Math.PI / 5.4,
-};
+const _velVec = new THREE.Vector3();
 
 export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerRigProps) {
   const seed = useEditorStore((s) => s.seed);
@@ -251,11 +141,23 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
   const peers = useQuery(PeerTag, PeerMeta, PeerPose);
   const ecctrlRef = useRef<EcctrlHandle>(null);
   const vehicleRef = useRef<EcctrlVehicleHandle>(null);
+  const jointsRef = useRef<KhrVehicleJointsHandle>(null);
+  const brakeMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const reverseMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const boatBodyRef = useRef<RapierRigidBody>(null);
   const camCtrlRef = useRef<EcctrlCameraControlsHandle>(null);
   const lastNetSendRef = useRef(0);
   const initializedCamRef = useRef(false);
-  const { camera } = useThree();
+
+  // Cached telemetry integers to avoid redundant DOM text writes
+  const lastSpeedIntRef = useRef(-1);
+  const lastGearStrRef = useRef("");
+  const lastRpmIntRef = useRef(-1);
+  const lastSlipIntRef = useRef(-1);
+  const doorsOpenRef = useRef(false);
+  const hoodOpenRef = useRef(false);
+
+  const { camera, invalidate } = useThree();
 
   const planetOceanSpec = useMemo(() => {
     if (mode !== "planet") return null;
@@ -268,6 +170,46 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
     };
   }, [mode, seed]);
 
+  const toggleCarDoors = useMemo(
+    () => () => {
+      const j = jointsRef.current;
+      if (!j) return;
+      const nextOpen = !doorsOpenRef.current;
+      doorsOpenRef.current = nextOpen;
+      j.setJointTarget("door_fl", nextOpen ? -1.04 : 0);
+      j.setJointTarget("door_fr", nextOpen ? 1.04 : 0);
+      invalidate();
+    },
+    [invalidate],
+  );
+
+  const toggleCarHood = useMemo(
+    () => () => {
+      const j = jointsRef.current;
+      if (!j) return;
+      const nextOpen = !hoodOpenRef.current;
+      hoodOpenRef.current = nextOpen;
+      j.setJointTarget("hood", nextOpen ? -0.82 : 0);
+      invalidate();
+    },
+    [invalidate],
+  );
+
+  // Register imperative door & hood joint toggles for HUD buttons
+  useEffect(() => {
+    vehicleTelemetrySink.toggleDoors = toggleCarDoors;
+    vehicleTelemetrySink.toggleHood = toggleCarHood;
+    return () => {
+      vehicleTelemetrySink.toggleDoors = null;
+      vehicleTelemetrySink.toggleHood = null;
+    };
+  }, [toggleCarDoors, toggleCarHood]);
+
+  useEffect(() => {
+    doorsOpenRef.current = false;
+    hoodOpenRef.current = false;
+  }, [driveMode, mode, tool]);
+
   useEffect(() => {
     setLocalSpawn(spawnPoint);
     lastActivePosRef.current.set(spawnPoint[0], spawnPoint[1], spawnPoint[2]);
@@ -276,37 +218,45 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
     initializedCamRef.current = false;
   }, [spawnPoint]);
 
-  // When switching into Boat mode, berth in nearest water body (Lake, Oasis, or Ocean)
-  useEffect(() => {
-    if (driveMode === "boat" && boatSpawn) {
-      const p = lastActivePosRef.current;
-      if (mode === "island") {
-        const dLake = Math.hypot(p.x + 880, p.z - 360);
-        const dOasis = Math.hypot(p.x - 920, p.z - 540);
-        if (dLake < 900) {
-          const pos: [number, number, number] = [-880, LAKE_WATER_LEVEL + 0.55, 360];
-          setLocalSpawn(pos);
-          lastActivePosRef.current.set(...pos);
-        } else if (dOasis < 750) {
-          const pos: [number, number, number] = [920, OASIS_WATER_LEVEL + 0.55, 540];
-          setLocalSpawn(pos);
-          lastActivePosRef.current.set(...pos);
-        } else if (p.y > WATER_LEVEL + 2.2) {
-          setLocalSpawn(boatSpawn.pos);
-          lastActivePosRef.current.set(...boatSpawn.pos);
-        }
-      } else if (mode === "planet") {
-        setLocalSpawn(boatSpawn.pos);
-        lastActivePosRef.current.set(...boatSpawn.pos);
+  // Compute exact boat berth + wave-compensated waterline so <RigidBody> mounts at 0 km/h hydrostatic equilibrium
+  const effectiveBoatPose = useMemo<{ pos: [number, number, number]; rotY: number }>(() => {
+    if (driveMode !== "boat" || !boatSpawn) {
+      return { pos: localSpawn, rotY: 0 };
+    }
+    const p = lastActivePosRef.current;
+    if (mode === "island") {
+      const dLake = Math.hypot(p.x + 880, p.z - 360);
+      const dOasis = Math.hypot(p.x - 920, p.z - 540);
+      if (dLake < 520) {
+        const wy = evaluateWaveDisplacement(-880, 360, 0);
+        return { pos: [-880, LAKE_WATER_LEVEL + wy + 0.22, 360], rotY: 0 };
       }
+      if (dOasis < 240) {
+        const wy = evaluateWaveDisplacement(920, 540, 0);
+        return { pos: [920, OASIS_WATER_LEVEL + wy + 0.22, 540], rotY: 0 };
+      }
+      if (p.y > WATER_LEVEL + 2.2) {
+        const [bx, , bz] = boatSpawn.pos;
+        const wy = evaluateWaveDisplacement(bx, bz, 0);
+        return { pos: [bx, WATER_LEVEL + wy + 0.22, bz], rotY: boatSpawn.rotY };
+      }
+    } else if (mode === "planet") {
+      return boatSpawn;
+    }
+    return { pos: localSpawn, rotY: 0 };
+  }, [driveMode, boatSpawn, mode, localSpawn]);
+
+  useEffect(() => {
+    if (driveMode === "boat") {
+      lastActivePosRef.current.set(...effectiveBoatPose.pos);
       initializedCamRef.current = false;
-    } else if (driveMode !== "boat" && mode === "island") {
+    } else if (mode === "island") {
       const p = lastActivePosRef.current;
       if (p.y < WATER_LEVEL + 1.2) {
         setLocalSpawn(spawnPoint);
       }
     }
-  }, [driveMode, boatSpawn, mode, spawnPoint]);
+  }, [driveMode, effectiveBoatPose, mode, spawnPoint]);
 
   const keysRef = useRef({
     forward: false,
@@ -344,6 +294,16 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         case "Space":
           keysRef.current.jump = down;
           break;
+        case "KeyO":
+          if (down && !e.repeat && useEditorStore.getState().tool === "play") {
+            toggleCarDoors();
+          }
+          break;
+        case "KeyU":
+          if (down && !e.repeat && useEditorStore.getState().tool === "play") {
+            toggleCarHood();
+          }
+          break;
         case "KeyE":
           if (down && !e.repeat && useEditorStore.getState().tool === "play") {
             const p = lastActivePosRef.current;
@@ -368,7 +328,9 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
                 { x: _uprightQuat.x, y: _uprightQuat.y, z: _uprightQuat.z, w: _uprightQuat.w },
                 true,
               );
+              activeRb.setLinvel({ x: 0, y: 0, z: 0 }, true);
               activeRb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+              jointsRef.current?.syncBodiesToParent();
             }
           }
           break;
@@ -396,7 +358,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [cycleDriveMode]);
+  }, [cycleDriveMode, toggleCarDoors, toggleCarHood]);
 
   useEffect(() => {
     if (tool === "play") initializedCamRef.current = false;
@@ -438,6 +400,50 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       activePos = veh.currPos;
       activeUp = veh.upAxis;
       activeBody = veh.body;
+
+      // Dynamic LED Brake & Reverse Light Emissive Modulation
+      const fwdVel = veh.currLinVel.dot(veh.bodyZAxis);
+      const isBraking = k.jump || (k.backward && fwdVel > 1.2) || (k.forward && fwdVel < -1.2);
+      const isReversing = k.backward && fwdVel <= 1.2;
+
+      if (brakeMatRef.current) {
+        brakeMatRef.current.emissiveIntensity = isBraking ? 3.8 : 1.05;
+      }
+      if (reverseMatRef.current) {
+        reverseMatRef.current.emissiveIntensity = isReversing ? 2.6 : 0.0;
+      }
+
+      // Zero-Allocation Imperative Telemetry Update
+      const speedKmh = Math.round(veh.currLinVel.length() * 3.6);
+      const rpm = Math.max(850, Math.round(veh.engineRPM));
+      let peakSlip = 0;
+      for (const wRef of veh.wheelsInfo.values()) {
+        const w = wRef.current;
+        if (w && w.rayHit && w.slipStrength > peakSlip) peakSlip = w.slipStrength;
+      }
+      const slipPct = Math.min(99, Math.round(peakSlip * 100));
+      const gearStr = isReversing
+        ? "R"
+        : speedKmh < 1 && !k.forward
+          ? "N"
+          : String((veh.gearIndex ?? 0) + 1);
+
+      if (speedKmh !== lastSpeedIntRef.current && vehicleTelemetrySink.speedEl) {
+        lastSpeedIntRef.current = speedKmh;
+        vehicleTelemetrySink.speedEl.textContent = `${speedKmh} km/h`;
+      }
+      if (gearStr !== lastGearStrRef.current && vehicleTelemetrySink.gearEl) {
+        lastGearStrRef.current = gearStr;
+        vehicleTelemetrySink.gearEl.textContent = `G${gearStr}`;
+      }
+      if (Math.abs(rpm - lastRpmIntRef.current) >= 25 && vehicleTelemetrySink.rpmEl) {
+        lastRpmIntRef.current = rpm;
+        vehicleTelemetrySink.rpmEl.textContent = `${rpm} RPM`;
+      }
+      if (slipPct !== lastSlipIntRef.current && vehicleTelemetrySink.slipEl) {
+        lastSlipIntRef.current = slipPct;
+        vehicleTelemetrySink.slipEl.textContent = `Slip ${slipPct}%`;
+      }
     } else if (driveMode === "boat") {
       const rb = boatBodyRef.current;
       if (!rb || !rb.isValid()) return;
@@ -477,6 +483,13 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       activePos = _boatPosVec;
       activeUp = lastActiveUpRef.current;
       activeBody = rb;
+
+      const lv = rb.linvel();
+      const knotsKmh = Math.round(_velVec.set(lv.x, lv.y, lv.z).length() * 3.6);
+      if (knotsKmh !== lastSpeedIntRef.current && vehicleTelemetrySink.speedEl) {
+        lastSpeedIntRef.current = knotsKmh;
+        vehicleTelemetrySink.speedEl.textContent = `${knotsKmh} km/h`;
+      }
     } else {
       const chr = ecctrlRef.current;
       if (!chr) return;
@@ -491,6 +504,11 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       activePos = chr.currPos;
       activeUp = chr.upAxis;
       activeBody = chr.body;
+      const walkKmh = Math.round(chr.currLinVel.length() * 3.6);
+      if (walkKmh !== lastSpeedIntRef.current && vehicleTelemetrySink.speedEl) {
+        lastSpeedIntRef.current = walkKmh;
+        vehicleTelemetrySink.speedEl.textContent = `${walkKmh} km/h`;
+      }
     }
 
     if (!activePos || !activeUp || !activeBody) return;
@@ -507,16 +525,34 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         camCtrlRef.current.setUp(_smoothedUp);
       }
 
-      const eyeLift = driveMode === "foot" ? 0.9 : 1.35;
+      const eyeLift = driveMode === "foot" ? 0.92 : driveMode === "car" ? 0.96 : 1.25;
       _camTarget.copy(activePos).addScaledVector(_smoothedUp, eyeLift);
 
       if (!initializedCamRef.current) {
         initializedCamRef.current = true;
-        const backOffset = driveMode === "foot" ? -8.0 : -11.5;
+        // Build local orthonormal horizon frame aligned with active vehicle heading!
+        const rot = activeBody.rotation();
+        _uprightQuat.set(rot.x, rot.y, rot.z, rot.w);
+        _camTangentZ.set(0, 0, 1).applyQuaternion(_uprightQuat).projectOnPlane(_smoothedUp);
+        if (_camTangentZ.lengthSq() < 1e-4) {
+          _camTangentZ.copy(_refForward).projectOnPlane(_smoothedUp);
+        }
+        if (_camTangentZ.lengthSq() < 1e-4) {
+          _camTangentZ.copy(_refRight).projectOnPlane(_smoothedUp);
+        }
+        _camTangentZ.normalize();
+        _camTangentX.crossVectors(_smoothedUp, _camTangentZ).normalize();
+
+        const backDist = driveMode === "car" ? -5.8 : driveMode === "boat" ? -8.8 : -6.6;
+        const sideDist = driveMode === "car" ? 2.15 : driveMode === "boat" ? 1.85 : 1.4;
+        const heightDist = driveMode === "car" ? 2.05 : driveMode === "boat" ? 2.85 : 3.2;
+
         _camPos
           .copy(activePos)
-          .addScaledVector(_smoothedUp, 4.4)
-          .add(new THREE.Vector3(0, 0, backOffset));
+          .addScaledVector(_smoothedUp, heightDist)
+          .addScaledVector(_camTangentZ, backDist)
+          .addScaledVector(_camTangentX, sideDist);
+
         void camCtrlRef.current.setLookAt(
           _camPos.x,
           _camPos.y,
@@ -557,6 +593,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       );
       activeBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       activeBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      jointsRef.current?.syncBodiesToParent();
       initializedCamRef.current = false;
     }
 
@@ -579,101 +616,38 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         <>
           <EcctrlCameraControls
             ref={camCtrlRef}
-            minDistance={3.5}
+            minDistance={2.6}
             maxDistance={38}
             maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.485}
             smoothTime={0.07}
           />
 
           {driveMode === "car" && (
-            <EcctrlVehicle
-              ref={vehicleRef}
+            <MountedMathCar
               position={localSpawn}
-              enableCustomGravity
-              gravityDirLerpSpeed={8}
-              carConfig={CAR_CONFIG}
-              canSleep={false}
-            >
-              <CuboidCollider args={[0.88, 0.36, 1.82]} position={[0, 0.48, 0]} density={1.0} />
-              <RallyCarChassisMesh />
-
-              <ShapeCastWheel
-                name="FL"
-                position={[0.92, 0.28, 1.24]}
-                rayShapeR={0.38}
-                rayShapeH={0.13}
-                rayLength={0.48}
-                wheelModelRadius={0.38}
-                springK={220}
-                dampingC={18}
-                steerWheel
-                driveWheel
-                brakeWheel
-                tireGripFactor={1.85}
-              >
-                <RallyWheelVisual />
-              </ShapeCastWheel>
-
-              <ShapeCastWheel
-                name="FR"
-                position={[-0.92, 0.28, 1.24]}
-                rayShapeR={0.38}
-                rayShapeH={0.13}
-                rayLength={0.48}
-                wheelModelRadius={0.38}
-                springK={220}
-                dampingC={18}
-                steerWheel
-                driveWheel
-                brakeWheel
-                tireGripFactor={1.85}
-              >
-                <RallyWheelVisual />
-              </ShapeCastWheel>
-
-              <ShapeCastWheel
-                name="RL"
-                position={[0.92, 0.28, -1.24]}
-                rayShapeR={0.38}
-                rayShapeH={0.13}
-                rayLength={0.48}
-                wheelModelRadius={0.38}
-                springK={220}
-                dampingC={18}
-                driveWheel
-                brakeWheel
-                tireGripFactor={1.95}
-              >
-                <RallyWheelVisual />
-              </ShapeCastWheel>
-
-              <ShapeCastWheel
-                name="RR"
-                position={[-0.92, 0.28, -1.24]}
-                rayShapeR={0.38}
-                rayShapeH={0.13}
-                rayLength={0.48}
-                wheelModelRadius={0.38}
-                springK={220}
-                dampingC={18}
-                driveWheel
-                brakeWheel
-                tireGripFactor={1.95}
-              >
-                <RallyWheelVisual />
-              </ShapeCastWheel>
-            </EcctrlVehicle>
+              vehicleRef={vehicleRef}
+              jointsRef={jointsRef}
+              brakeMatRef={brakeMatRef}
+              reverseMatRef={reverseMatRef}
+            />
           )}
 
           {driveMode === "boat" && (
             <RigidBody
+              key={`boat-${mode}-${effectiveBoatPose.pos[0]}-${effectiveBoatPose.pos[2]}`}
               ref={boatBodyRef}
-              position={localSpawn}
+              position={effectiveBoatPose.pos}
+              rotation={[0, effectiveBoatPose.rotY, 0]}
               colliders={false}
               canSleep={false}
             >
-              {/* Low CoM marine hull collider (~680kg) */}
-              <CuboidCollider args={[0.98, 0.34, 2.25]} position={[0, -0.05, 0]} density={0.19} friction={0.25} />
+              {/* Low CoM SI marine hull collider (1,120 kg displacement offshore runabout) */}
+              <CuboidCollider
+                args={[0.98, 0.34, 2.25]}
+                position={[0, -0.08, 0]}
+                mass={1120}
+                friction={0.25}
+              />
               <SpeedboatHullMesh />
             </RigidBody>
           )}

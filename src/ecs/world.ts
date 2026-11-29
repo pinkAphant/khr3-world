@@ -84,6 +84,23 @@ export function makeOpId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/* ── Imperative Zero-Re-Render Vehicle Telemetry & Joint Sink ───────────── */
+export const vehicleTelemetrySink: {
+  speedEl: HTMLSpanElement | null;
+  gearEl: HTMLSpanElement | null;
+  rpmEl: HTMLSpanElement | null;
+  slipEl: HTMLSpanElement | null;
+  toggleDoors: (() => void) | null;
+  toggleHood: (() => void) | null;
+} = {
+  speedEl: null,
+  gearEl: null,
+  rpmEl: null,
+  slipEl: null,
+  toggleDoors: null,
+  toggleHood: null,
+};
+
 /* ── Zustand Store (Coarse Editor Controls + Kolmogorov Op Log) ─────────── */
 export type EditorTool = "view" | "raise" | "lower" | "road" | "zone" | "play";
 export type DriveMode = "foot" | "car" | "boat";

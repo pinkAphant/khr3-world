@@ -186,16 +186,16 @@ export function stepCustomGravityBuoyancy(
   }
 }
 
-/** 8-station hull quadrature offsets `[localX, localY, localZ]` for a 4.8m x 2.0m V-hull speedboat */
+/** 8-station hull quadrature offsets `[localX, localY, localZ]` centered on [-0.44, +0.28] Deep-V bilge */
 const HULL_STATIONS: ReadonlyArray<readonly [number, number, number]> = [
-  [-0.82, -0.26, 1.85],
-  [0.82, -0.26, 1.85],
-  [-0.92, -0.32, 0.45],
-  [0.92, -0.32, 0.45],
-  [-0.92, -0.32, -0.95],
-  [0.92, -0.32, -0.95],
-  [-0.78, -0.28, -2.05],
-  [0.78, -0.28, -2.05],
+  [-0.78, -0.05, 1.85],
+  [0.78, -0.05, 1.85],
+  [-0.92, -0.09, 0.45],
+  [0.92, -0.09, 0.45],
+  [-0.92, -0.09, -0.95],
+  [0.92, -0.09, -0.95],
+  [-0.80, -0.10, -2.05],
+  [0.80, -0.10, -2.05],
 ];
 
 export interface WatercraftControlInput {

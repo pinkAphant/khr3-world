@@ -187,3 +187,97 @@ test("4-cascade Trochoidal waves maintain non-intersecting Jacobian > 0 and accu
   assert.ok(deep > 3.0);
   assert.ok(air < -3.0);
 });
+
+test("KHR-GT380 mathematical car builds unit-scale KhrAssetBundle, Jacobi inertia, solveWheelLoads, and zero BoxGeometry bricks", async () => {
+  const { assertSceneIdentityWorldScale } = await import("@khr3/core");
+  const { solveWheelLoads } = await import("@khr3/core/vehicle");
+  const {
+    acquireMathCarInstance,
+    buildExplorerSuitGroup,
+    buildParametricSpeedboatGroup,
+    createMathCarTemplateBundle,
+  } = await import("./mathCar");
+
+  const tpl = createMathCarTemplateBundle();
+  assertSceneIdentityWorldScale(tpl.scene);
+
+  assert.equal(tpl.bodies.length, 4, "Expected chassis + door_fl + door_fr + hood bodies");
+  assert.equal(tpl.wheels.length, 4, "Expected 4 AWD radial wheels");
+  assert.ok(tpl.totalDynamicMass > 1300, `Expected realistic SI mass > 1300kg, got ${tpl.totalDynamicMass}`);
+
+  for (const b of tpl.bodies) {
+    assert.ok(
+      b.inertiaDiagonal[0] > 0 && b.inertiaDiagonal[1] > 0 && b.inertiaDiagonal[2] > 0,
+      `Expected positive Jacobi principal inertia on ${b.nodeName}, got ${b.inertiaDiagonal.join(",")}`,
+    );
+  }
+
+  let totalCarTris = 0;
+  tpl.scene.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      assert.notEqual(
+        obj.geometry.type,
+        "BoxGeometry",
+        `Forbidden BoxGeometry primitive found on car node "${obj.name}"`,
+      );
+      const idx = obj.geometry.getIndex();
+      totalCarTris += idx ? idx.count / 3 : obj.geometry.attributes.position.count / 3;
+    }
+  });
+  assert.ok(totalCarTris >= 12000, `Expected >=12,000 smooth parametric triangles on car, got ${totalCarTris}`);
+
+  const solved = solveWheelLoads(tpl.wheels, tpl.totalDynamicMass, tpl.centerOfMass);
+  assert.equal(solved.length, 4);
+  const massSum = solved.reduce((s, w) => s + w.cornerMassKg, 0);
+  assert.ok(Math.abs(massSum - tpl.totalDynamicMass) < 1e-4);
+  for (const w of solved) {
+    assert.ok(w.springK > 20000, `Expected SI suspension stiffness > 20kN/m, got ${w.springK}`);
+    assert.ok(w.dampingC > 2000, `Expected SI damping > 2kN*s/m, got ${w.dampingC}`);
+  }
+
+  // Verify clone + dispose lifecycle, symmetric reverse lamps, and tucked +Y wheelhouse liners
+  const inst1 = acquireMathCarInstance();
+  assert.notEqual(inst1.bundle.scene, tpl.scene);
+  assert.equal(inst1.bundle.wheels.length, 4);
+  const revL = inst1.bundle.scene.getObjectByName("light_reverse_l") as THREE.Mesh;
+  const revR = inst1.bundle.scene.getObjectByName("light_reverse_r") as THREE.Mesh;
+  assert.ok(revL && revR, "Expected symmetric light_reverse_l and light_reverse_r meshes");
+  assert.equal(revL.material, inst1.reverseMat);
+  assert.equal(revR.material, inst1.reverseMat);
+
+  inst1.bundle.scene.updateMatrixWorld(true);
+  const vTmp = new THREE.Vector3();
+  inst1.bundle.scene.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.name === "wheel_arch_liner") {
+      const pos = obj.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        vTmp.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+        assert.ok(
+          vTmp.y > 0.38,
+          `Wheelhouse arch liner vertex dipped below axle height: y=${vTmp.y.toFixed(3)}`,
+        );
+      }
+    }
+  });
+  inst1.dispose();
+
+  const inst2 = acquireMathCarInstance();
+  assertSceneIdentityWorldScale(inst2.bundle.scene);
+  inst2.dispose();
+
+  const boat = buildParametricSpeedboatGroup();
+  boat.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      assert.notEqual(obj.geometry.type, "BoxGeometry", "Speedboat must not use BoxGeometry");
+    }
+  });
+  boat.dispose();
+
+  const suit = buildExplorerSuitGroup("#e2e8f0");
+  suit.group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      assert.notEqual(obj.geometry.type, "BoxGeometry", "Explorer suit must not use BoxGeometry");
+    }
+  });
+  suit.dispose();
+});

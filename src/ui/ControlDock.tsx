@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { ISLAND_CAMERA_PRESETS, type IslandFocusId } from "../core/kolmogorov";
-import { useEditorStore, type EditorTool } from "../ecs/world";
+import { useEditorStore, vehicleTelemetrySink, type EditorTool } from "../ecs/world";
 import type { MapTopology, ZoneCode } from "../types/protocol";
 
 const TOPOLOGY_ITEMS: Array<{ id: MapTopology; label: string }> = [
@@ -306,20 +306,92 @@ export function ControlDock() {
             <span className="text-[#28313d]" aria-hidden="true">
               |
             </span>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={cycleDriveMode}
                 className="px-2 py-1 bg-[#1e293b] text-amber-300 border border-amber-500/60 hover:text-white rounded-none whitespace-nowrap shrink-0"
               >
                 {driveMode === "car"
-                  ? "Car [E]"
+                  ? "GT-380 [E]"
                   : driveMode === "boat"
                     ? "Boat [E]"
                     : "Foot [E]"}
               </button>
+
+              {driveMode === "car" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => vehicleTelemetrySink.toggleDoors?.()}
+                    className="px-2 py-1 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white hover:border-slate-500 rounded-none whitespace-nowrap shrink-0"
+                  >
+                    Doors [O]
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => vehicleTelemetrySink.toggleHood?.()}
+                    className="px-2 py-1 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white hover:border-slate-500 rounded-none whitespace-nowrap shrink-0"
+                  >
+                    Hood [U]
+                  </button>
+                  <span
+                    ref={(el) => {
+                      vehicleTelemetrySink.speedEl = el;
+                    }}
+                    className="text-sky-300 whitespace-nowrap"
+                  >
+                    0 km/h
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    ref={(el) => {
+                      vehicleTelemetrySink.gearEl = el;
+                    }}
+                    className="text-amber-300 whitespace-nowrap"
+                  >
+                    GN
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    ref={(el) => {
+                      vehicleTelemetrySink.rpmEl = el;
+                    }}
+                    className="text-slate-300 whitespace-nowrap"
+                  >
+                    850 RPM
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    ref={(el) => {
+                      vehicleTelemetrySink.slipEl = el;
+                    }}
+                    className="text-slate-400 whitespace-nowrap"
+                  >
+                    Slip 0%
+                  </span>
+                </>
+              )}
+
+              {driveMode === "boat" && (
+                <span
+                  ref={(el) => {
+                    vehicleTelemetrySink.speedEl = el;
+                  }}
+                  className="text-sky-300 whitespace-nowrap"
+                >
+                  0 km/h
+                </span>
+              )}
+
               <span className="text-slate-400 whitespace-nowrap">
-                WASD · R{driveMode === "boat" ? " · Shift" : ""}
+                · WASD · Space · R
               </span>
             </div>
           </>
