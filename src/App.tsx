@@ -24,30 +24,60 @@ import { ControlDock } from "./ui/ControlDock";
 
 const IS_SOFTWARE_GL = detectSoftwareGl();
 
-/** Yields post-draw compositor breathing room on software-WebGL while keeping play mode live */
+/** Yields post-draw WebGLSync compositor breathing room on software-WebGL while keeping play mode live */
 function SoftwareFramePacer() {
   const tool = useEditorStore((s) => s.tool);
+  const gl = useThree((s) => s.gl);
   const invalidate = useThree((s) => s.invalidate);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const advance = useThree((s) => s.advance);
 
   useEffect(() => {
-    invalidate();
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    };
-  }, [tool, invalidate]);
+    if (tool !== "play") {
+      invalidate();
+      return;
+    }
 
-  useFrame(() => {
-    if (tool !== "play") return;
-    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    if (timerRef.current !== null) clearTimeout(timerRef.current);
-    // Schedule AFTER current synchronous gl.render() completes so compositor is never starved
-    rafRef.current = requestAnimationFrame(() => {
-      timerRef.current = setTimeout(() => invalidate(), 90);
-    });
-  });
+    let cancelled = false;
+    let timerId = 0;
+    let activeSync: WebGLSync | null = null;
+    const glCtx = gl.getContext() as WebGL2RenderingContext;
+
+    const tick = () => {
+      if (cancelled) return;
+      advance(performance.now());
+      activeSync = glCtx.fenceSync ? glCtx.fenceSync(glCtx.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+      glCtx.flush?.();
+
+      const poll = () => {
+        if (cancelled) return;
+        const status =
+          activeSync && glCtx.getSyncParameter
+            ? glCtx.getSyncParameter(activeSync, glCtx.SYNC_STATUS)
+            : glCtx.SIGNALED;
+        if (status === glCtx.UNSIGNALED) {
+          timerId = window.setTimeout(poll, 8);
+        } else {
+          if (activeSync) {
+            glCtx.deleteSync(activeSync);
+            activeSync = null;
+          }
+          timerId = window.setTimeout(tick, 85);
+        }
+      };
+      timerId = window.setTimeout(poll, 8);
+    };
+
+    timerId = window.setTimeout(tick, 16);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      if (activeSync && glCtx.deleteSync) {
+        glCtx.deleteSync(activeSync);
+        activeSync = null;
+      }
+    };
+  }, [tool, gl, invalidate, advance]);
 
   return null;
 }
@@ -234,8 +264,8 @@ function TopologyCameraFramer({
 
     animActiveRef.current = false;
     if (mode === "highway") {
-      camera.position.set(44, 24, -46);
-      orbitRef.current?.target.set(6, 12, 165);
+      camera.position.set(28, 42, -32);
+      orbitRef.current?.target.set(4, 14, 215);
     } else if (mode === "racetrack") {
       camera.position.set(255, 148, 275);
       orbitRef.current?.target.set(0, 10, 0);
@@ -338,7 +368,7 @@ export function App() {
     <WorldProvider world={ecsWorld}>
       <div className="relative w-full h-full overflow-hidden bg-[#0b1320]">
         <Canvas
-          frameloop={IS_SOFTWARE_GL ? "demand" : "always"}
+          frameloop={IS_SOFTWARE_GL ? (tool === "play" ? "never" : "demand") : "always"}
           shadows={!IS_SOFTWARE_GL}
           dpr={IS_SOFTWARE_GL ? 1 : [1, 2]}
           gl={{

@@ -95,6 +95,138 @@ export function createRoadTexture(maxAnisotropy = 16): THREE.CanvasTexture {
 }
 
 /**
+ * 512x512 High-Definition MUTCD Highway Split Gore Chevron Texture (`SRGBColorSpace`).
+ * UV X [0..1] spans from left inner carriageway edge across gore centerline (0.5) to right inner edge;
+ * UV Y repeats longitudinally so V-chevrons stay crisp across every Y-split & merge!
+ */
+export function createGoreChevronTexture(maxAnisotropy = 16): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const idx = (y * S + x) * 4;
+      const g1 = texHash(x, y);
+      const g2 = texHash(x >> 1, y >> 1);
+      const agg = (g1 * 0.65 + g2 * 0.35 - 0.5) * 26;
+
+      const u = x / (S - 1);
+      const v = y / S;
+      const distEdge = Math.min(u, 1 - u);
+
+      // Diagonal V-chevron phase symmetric about gore centerline u = 0.5
+      const symDist = Math.abs(u - 0.5) * 2.0;
+      const chevPhase = (v * 2.0 - symDist * 0.72 + 4.0) % 1.0;
+      const onBorder = distEdge < 0.075;
+      const onChevron = distEdge >= 0.11 && chevPhase < 0.36;
+
+      if (onBorder) {
+        // Crisp reflectorized white channelizing gore border line
+        const paint = 236 + agg * 0.35;
+        data[idx] = Math.max(0, Math.min(255, paint));
+        data[idx + 1] = Math.max(0, Math.min(255, paint + 2));
+        data[idx + 2] = Math.max(0, Math.min(255, paint + 5));
+      } else if (onChevron) {
+        // Reflectorized MUTCD highway amber-gold chevron bars
+        data[idx] = Math.max(0, Math.min(255, 242 + agg * 0.3));
+        data[idx + 1] = Math.max(0, Math.min(255, 174 + agg * 0.3));
+        data[idx + 2] = Math.max(0, Math.min(255, 28 + agg * 0.25));
+      } else {
+        // Sealed dark basaltic gore asphalt apron
+        const base = 38 + agg;
+        data[idx] = Math.max(0, Math.min(255, base));
+        data[idx + 1] = Math.max(0, Math.min(255, base + 2));
+        data[idx + 2] = Math.max(0, Math.min(255, base + 5));
+      }
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 512x256 Reflectorized MUTCD W1-7 Highway Split / Bifurcation Sign Face (`SRGBColorSpace`).
+ */
+export function createSplitSignTexture(maxAnisotropy = 16): THREE.CanvasTexture {
+  const W = 512;
+  const H = 256;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+
+  // Highway retroreflective amber-yellow sheeting
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, "#fbbf24");
+  bgGrad.addColorStop(0.5, "#f59e0b");
+  bgGrad.addColorStop(1, "#d97706");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Rounded black MUTCD inset border
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 14;
+  ctx.strokeRect(18, 18, W - 36, H - 36);
+
+  // Bold twin diverging Y-split highway arrows
+  ctx.strokeStyle = "#0f172a";
+  ctx.fillStyle = "#0f172a";
+  ctx.lineWidth = 28;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Trunk stem + Left diverging branch
+  ctx.beginPath();
+  ctx.moveTo(W * 0.5, H * 0.84);
+  ctx.lineTo(W * 0.5, H * 0.58);
+  ctx.quadraticCurveTo(W * 0.5, H * 0.42, W * 0.24, H * 0.28);
+  ctx.stroke();
+
+  // Trunk stem + Right diverging branch
+  ctx.beginPath();
+  ctx.moveTo(W * 0.5, H * 0.84);
+  ctx.lineTo(W * 0.5, H * 0.58);
+  ctx.quadraticCurveTo(W * 0.5, H * 0.42, W * 0.76, H * 0.28);
+  ctx.stroke();
+
+  // Left & Right arrowheads
+  const drawHead = (tipX: number, tipY: number, angle: number) => {
+    ctx.save();
+    ctx.translate(tipX, tipY);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-44, -28);
+    ctx.lineTo(-34, 0);
+    ctx.lineTo(-44, 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+  drawHead(W * 0.19, H * 0.25, Math.atan2(-0.22, -0.42));
+  drawHead(W * 0.81, H * 0.25, Math.atan2(-0.22, 0.42));
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * 1024x1024 High-Definition FIA Motorsport Racetrack Asphalt + Serrated Kerbs + Runoff Skirt.
  */
 export function createRacetrackTexture(maxAnisotropy = 16): THREE.CanvasTexture {

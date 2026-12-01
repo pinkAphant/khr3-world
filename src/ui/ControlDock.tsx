@@ -5,7 +5,7 @@ import type { MapTopology, ZoneCode } from "../types/protocol";
 
 const TOPOLOGY_ITEMS: Array<{ id: MapTopology; label: string }> = [
   { id: "island", label: "Island 4.5km" },
-  { id: "highway", label: "Highway" },
+  { id: "highway", label: "Forever Road" },
   { id: "racetrack", label: "Track" },
   { id: "c12", label: "C12" },
   { id: "planet", label: "Planet" },
@@ -13,6 +13,7 @@ const TOPOLOGY_ITEMS: Array<{ id: MapTopology; label: string }> = [
 
 const ISLAND_FOCUS_ITEMS: Array<{ id: IslandFocusId; label: string }> = [
   { id: "overview", label: ISLAND_CAMERA_PRESETS.overview.label },
+  { id: "ring", label: ISLAND_CAMERA_PRESETS.ring.label },
   { id: "mountain", label: ISLAND_CAMERA_PRESETS.mountain.label },
   { id: "snow", label: ISLAND_CAMERA_PRESETS.snow.label },
   { id: "lake", label: ISLAND_CAMERA_PRESETS.lake.label },
@@ -85,7 +86,7 @@ export function ControlDock() {
           if (st.mode !== "planet") setTool("lower");
           break;
         case "Digit4":
-          if (st.mode !== "planet" && st.mode !== "highway" && st.mode !== "island") {
+          if (st.mode !== "planet" && st.mode !== "highway") {
             setTool("road");
           }
           break;
@@ -221,7 +222,7 @@ export function ControlDock() {
           {TOOL_ITEMS.map((item) => {
             const disabled =
               (isPlanet && item.id !== "view" && item.id !== "play") ||
-              ((mode === "highway" || mode === "island") && item.id === "road");
+              (mode === "highway" && item.id === "road");
             const active = tool === item.id;
             return (
               <button

@@ -226,7 +226,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => ({
       seed: cleanSeed,
       mode,
-      tool: mode === "island" && s.tool === "road" ? "view" : s.tool,
+      tool: (mode === "highway" || mode === "planet") && s.tool === "road" ? "view" : s.tool,
       driveMode:
         s.driveMode === "boat" && mode !== "island" && mode !== "planet"
           ? "car"

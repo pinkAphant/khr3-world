@@ -23,6 +23,8 @@ export {
   evaluateWildLand,
   buildKolmogorovWorld,
   buildRoadRibbonGeometry,
+  ingestWorkerStreamedChunk,
+  type BuildKolmogorovOptions,
   type IslandFocusId,
   type InlandWaterBody,
   type RoadNode2D,
@@ -32,6 +34,34 @@ export {
   type CausewaySpan,
   type BuiltWorld,
 } from "./core/kolmogorov";
+
+export {
+  FlatSpatialGrid,
+  sminPoly,
+  type SmoothMinOut,
+} from "./core/spatialGrid";
+
+export {
+  FOREVER_SECTOR_LEN,
+  sampleRoadPoints,
+  createPeriodicSplineRoad,
+  createHermiteChainRoad,
+  generateIslandRingNodes2D,
+  buildIslandRingNetwork,
+  evaluateForeverSectorGate,
+  evaluateForeverCorridor,
+  buildForeverRoadNetwork,
+  buildNetworkRibbonGeometry,
+  buildSplitGoreGeometry,
+  type HermiteNode3D,
+  type RoadSamplePoint,
+  type RoadBranchBuilt,
+  type RoadSplitGoreSpec,
+  type RoadSignInstance,
+  type BuiltRoadNetwork,
+  type ForeverGateState,
+  type CorridorProfile,
+} from "./core/roadNetwork";
 
 export {
   OCEAN_CASCADES,

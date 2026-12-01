@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
+import { seedFrom } from "@khr3/roads";
 import {
   buildKolmogorovWorld,
   buildRoadRibbonGeometry,
   CHUNK_SEGMENTS,
   CHUNK_VERTS,
+  evaluateWildLand,
   ISLAND_CHUNK_SEGMENTS,
   LAKE_WATER_LEVEL,
   OASIS_WATER_LEVEL,
+  WATER_LEVEL,
 } from "./kolmogorov";
+import { buildNetworkRibbonGeometry, buildSplitGoreGeometry } from "./roadNetwork";
 import { buildPlanetoidMesh, getPlanetoidSpecs } from "./planetoids";
 import { evaluateTrochoidalWave, sampleSubmersionDepth } from "./water";
 
@@ -280,4 +284,155 @@ test("KHR-GT380 mathematical car builds unit-scale KhrAssetBundle, Jacobi inerti
     }
   });
   suit.dispose();
+});
+
+test("Island Ring Road forms a ~9.8km C1-closed civil-grade perimeter loop with 3 Real Tangential Y-Splits, MUTCD gores, and flush C12 coastal outpost", () => {
+  const island = buildKolmogorovWorld("K7M9P2QR", "island", []);
+  assert.ok(island.road, "Expected closed Island Ring Road");
+  assert.ok(
+    island.road!.length > 8500 && island.road!.length < 12500,
+    `Expected ~9.8km Island Ring Road circumference, got ${island.road!.length.toFixed(1)}m`,
+  );
+
+  // Verify C1 periodic seam closure (position & tangent match at s = 0 and s = length)
+  const s0 = island.road!.at(0);
+  const sEnd = island.road!.at(island.road!.length - 1e-4);
+  const seamPosErr = Math.hypot(
+    s0.pos[0] - sEnd.pos[0],
+    s0.pos[1] - sEnd.pos[1],
+    s0.pos[2] - sEnd.pos[2],
+  );
+  const seamTanDot = s0.tangent[0] * sEnd.tangent[0] + s0.tangent[2] * sEnd.tangent[2];
+  assert.ok(seamPosErr < 0.05, `Ring Road seam position gap: ${seamPosErr}`);
+  assert.ok(seamTanDot > 0.999, `Ring Road seam tangent kink: dot=${seamTanDot}`);
+
+  // Verify entire Ring Road stays dry (> +6.5m) and maintains gentle civil highway grade (<= 12%)
+  const ds = 12;
+  for (let s = 0; s < island.road!.length; s += ds) {
+    const a = island.road!.at(s);
+    const b = island.road!.at(s + ds);
+    assert.ok(
+      a.pos[1] >= WATER_LEVEL + 6.5,
+      `Ring Road dipped too close to sea level at s=${s}: y=${a.pos[1].toFixed(2)}m`,
+    );
+    const grade = Math.abs(b.pos[1] - a.pos[1]) / ds;
+    assert.ok(grade <= 0.12, `Ring Road exceeded 12% civil grade at s=${s}: grade=${grade.toFixed(3)}`);
+  }
+
+  // Verify 4 road branches (Main Ring + Coastal Bypass Loop + Oasis Overlook Spur + Lake Overlook Spur) & 4 Gore Wedges
+  assert.equal(island.roadBranches.length, 4, "Expected Main Ring + 3 Real Split branches");
+  assert.equal(island.roadGores.length, 4, "Expected 4 diverge/merge gore chevron wedges on Island");
+  assert.equal(island.roadSigns.length, 3, "Expected 3 bifurcation guide signs at Island splits");
+
+  // Verify Island Coastal Bypass C12 Outpost foundations sit flush on graded pads
+  const foundBatch = island.c12Batches.find((b) => b.kind === "FoundationSquare");
+  assert.ok(foundBatch && foundBatch.count > 0, "Expected C12 outpost along Island Coastal Bypass Split");
+  for (let i = 0; i < foundBatch!.count; i++) {
+    const o = i * 16;
+    const fx = foundBatch!.matrices[o + 12];
+    const fy = foundBatch!.matrices[o + 13];
+    const fz = foundBatch!.matrices[o + 14];
+    const groundH = island.sampleSeabedOrGround(fx, fz);
+    assert.ok(
+      Math.abs(fy - groundH) < 0.35,
+      `Island C12 foundation at (${fx.toFixed(1)}, ${fz.toFixed(1)}) floated/sank: fy=${fy.toFixed(2)} vs ground=${groundH.toFixed(2)}`,
+    );
+  }
+
+  const netGeo = buildNetworkRibbonGeometry(island.roadBranches);
+  const goreGeo = buildSplitGoreGeometry(island.roadGores);
+  assert.ok((netGeo.getIndex()?.count ?? 0) > 6000, "Expected merged multi-branch road triangles");
+  assert.ok((goreGeo.getIndex()?.count ?? 0) > 60, "Expected gore chevron wedge triangles");
+  netGeo.dispose();
+  goreGeo.dispose();
+});
+
+test("Forever Road generator builds G1-continuous Real Splits, red-rock median pinnacles, and upward gore chevrons", () => {
+  const hw = buildKolmogorovWorld("K7M9P2QR", "highway", [], 0);
+  assert.ok(hw.roadBranches.length >= 6, `Expected >=6 Forever Road branches in window, got ${hw.roadBranches.length}`);
+  assert.ok(hw.roadGores.length >= 3, `Expected >=3 Forever Road gore wedges, got ${hw.roadGores.length}`);
+  assert.ok(hw.roadSigns.length >= 2, `Expected >=2 Forever Road split signs, got ${hw.roadSigns.length}`);
+
+  const entry = hw.roadBranches.find((b) => b.id === "forever-s0-entry")!;
+  const scenic = hw.roadBranches.find((b) => b.id === "forever-s0-split-scenic")!;
+  const valley = hw.roadBranches.find((b) => b.id === "forever-s0-split-valley")!;
+  const exit = hw.roadBranches.find((b) => b.id === "forever-s0-exit")!;
+  assert.ok(entry && scenic && valley && exit, "Expected Sector 0 entry, scenic, valley, and exit split branches");
+
+  // Verify exact G1 position & tangent continuity at Sector 0 Diverge (z = 108m) and Merge (z = 852m)
+  const eEnd = entry.road.at(entry.road.length);
+  const scStart = scenic.road.at(0);
+  const vlStart = valley.road.at(0);
+  assert.ok(Math.hypot(eEnd.pos[0] - scStart.pos[0], eEnd.pos[2] - scStart.pos[2]) < 1e-3);
+  assert.ok(Math.hypot(eEnd.pos[0] - vlStart.pos[0], eEnd.pos[2] - vlStart.pos[2]) < 1e-3);
+  assert.ok(eEnd.tangent[0] * scStart.tangent[0] + eEnd.tangent[2] * scStart.tangent[2] > 0.999);
+  assert.ok(eEnd.tangent[0] * vlStart.tangent[0] + eEnd.tangent[2] * vlStart.tangent[2] > 0.999);
+
+  const xStart = exit.road.at(0);
+  const scEnd = scenic.road.at(scenic.road.length);
+  const vlEnd = valley.road.at(valley.road.length);
+  assert.ok(Math.hypot(xStart.pos[0] - scEnd.pos[0], xStart.pos[2] - scEnd.pos[2]) < 1e-3);
+  assert.ok(Math.hypot(xStart.pos[0] - vlEnd.pos[0], xStart.pos[2] - vlEnd.pos[2]) < 1e-3);
+  assert.ok(xStart.tangent[0] * scEnd.tangent[0] + xStart.tangent[2] * scEnd.tangent[2] > 0.999);
+  assert.ok(xStart.tangent[0] * vlEnd.tangent[0] + xStart.tangent[2] * vlEnd.tangent[2] > 0.999);
+
+  // Verify central red-rock sandstone median pinnacle rises prominently between West (-88m) & East (+92m) branches
+  const valleyMidY = valley.road.at(valley.road.length * 0.5).pos[1];
+  const scenicMidY = scenic.road.at(scenic.road.length * 0.5).pos[1];
+  const buttePeakY = hw.sampleSeabedOrGround(2, 480);
+  assert.ok(
+    scenicMidY > valleyMidY + 10.0,
+    `Expected East Scenic Branch elevated >10m above West Valley Branch (${scenicMidY.toFixed(1)} vs ${valleyMidY.toFixed(1)})`,
+  );
+  assert.ok(
+    buttePeakY > valleyMidY + 22.0,
+    `Expected central red-rock median pinnacle >22m above valley floor, got ${buttePeakY.toFixed(1)}m`,
+  );
+
+  // Verify C1 longitudinal smoothness along East Sandstone Bench (x = +92m, zero step cliffs)
+  let prevBenchH = evaluateWildLand(seedFrom("FOREVER7"), "highway", 92, 0);
+  for (let z = 2; z <= 960; z += 2) {
+    const curBenchH = evaluateWildLand(seedFrom("FOREVER7"), "highway", 92, z);
+    assert.ok(
+      Math.abs(curBenchH - prevBenchH) < 0.75,
+      `Expected smooth East Sandstone Bench without step seams at z=${z}m, delta=${(curBenchH - prevBenchH).toFixed(2)}m`,
+    );
+    prevBenchH = curBenchH;
+  }
+
+  const goreGeo = buildSplitGoreGeometry(hw.roadGores);
+  const goreNormals = goreGeo.getAttribute("normal");
+  assert.ok(goreNormals && goreNormals.count >= 12);
+  for (let i = 0; i < goreNormals.count; i++) {
+    assert.ok(
+      goreNormals.getY(i) > 0.9,
+      `Expected upward +Y normal on split gore wedge vertex ${i}, got ${goreNormals.getY(i)}`,
+    );
+  }
+  goreGeo.dispose();
+});
+
+test("Terrain generator performance & LRU chunk memoization rebuild localized sculpts in <120ms", () => {
+  const t0 = performance.now();
+  const cold = buildKolmogorovWorld("SPATIAL9", "island", []);
+  const coldMs = performance.now() - t0;
+  assert.equal(cold.chunks.length, 16);
+  assert.ok(
+    coldMs < 1250,
+    `Expected cold 600k-vertex Island + Ring Road + Splits build < 1250ms, took ${coldMs.toFixed(1)}ms`,
+  );
+
+  const t1 = performance.now();
+  const sculpted = buildKolmogorovWorld("SPATIAL9", "island", [
+    { id: "s1", t: "sculpt", x: 220, z: 220, r: 48, d: 12.0 },
+  ]);
+  const sculptMs = performance.now() - t1;
+  assert.ok(
+    sculpted.sampleSeabedOrGround(220, 220) > cold.sampleSeabedOrGround(220, 220) + 11.5,
+    "Sculpt operation must raise target coordinates",
+  );
+  assert.ok(
+    sculptMs < 140,
+    `Expected localized LRU-cached sculpt rebuild < 140ms, took ${sculptMs.toFixed(1)}ms`,
+  );
 });

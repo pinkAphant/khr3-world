@@ -6,16 +6,28 @@ import { createHeightfieldGeometry, exportKhrGlb, KhrHeightfield } from "@khr3/c
 import { SIDE_METRES, STOREY_METRES } from "@khr3/c12";
 
 const NOOP_RAYCAST = () => null;
+import { seedFrom } from "@khr3/roads";
 import {
   buildKolmogorovWorld,
-  buildRoadRibbonGeometry,
+  evaluateWildLand,
+  ingestWorkerStreamedChunk,
+  sanitizeSeed,
   WATER_LEVEL,
   type InlandWaterBody,
   type TerrainChunkBuilt,
 } from "../core/kolmogorov";
+import {
+  buildNetworkRibbonGeometry,
+  buildSplitGoreGeometry,
+} from "../core/roadNetwork";
+import type {
+  TerrainWorkerRequest,
+  TerrainWorkerResponse,
+} from "../core/terrain.worker";
 import { makeOpId, useEditorStore } from "../ecs/world";
 import {
   createFlatTerrainMaterial,
+  createGoreChevronTexture,
   createInlandWaterMaterial,
   createOceanWaterMaterial,
   createRacetrackTexture,
@@ -23,6 +35,7 @@ import {
 } from "../shaders/dcps2Terrain";
 import {
   C12BatchRenderer,
+  HighwaySplitSigns,
   RacetrackStartGantry,
   ZoneStructure,
 } from "./ZoneStructures";
@@ -188,10 +201,57 @@ export function TerrainSystem({
   const handledExportRef = useRef(exportGlbNonce);
   const { gl } = useThree();
 
+  const terrainWorkerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef(0);
+
+  // Zero-copy Web Worker background chunk generator for Forever Road streaming prefetch
+  useEffect(() => {
+    if (typeof Worker === "undefined") return;
+    const worker = new Worker(new URL("../core/terrain.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    worker.onmessage = (ev: MessageEvent<TerrainWorkerResponse>) => {
+      const { seed: wSeed, mode: wMode, ops: wOps, chunks } = ev.data;
+      for (const chunk of chunks) {
+        ingestWorkerStreamedChunk(wSeed, wMode, wOps, chunk);
+      }
+    };
+    terrainWorkerRef.current = worker;
+    return () => {
+      worker.terminate();
+      terrainWorkerRef.current = null;
+    };
+  }, []);
+
   const built = useMemo(
     () => buildKolmogorovWorld(seed, mode, ops, activeChunkZ),
     [seed, mode, ops, activeChunkZ],
   );
+
+  // Prefetch upcoming Forever Road horizon chunks off-thread so advancing activeChunkZ hits warm LRU cache!
+  useEffect(() => {
+    if (mode !== "highway" || !terrainWorkerRef.current) return;
+    const nextCz = activeChunkZ + 4;
+    const prevCz = activeChunkZ - 2;
+    const req: TerrainWorkerRequest = {
+      reqId: ++workerReqIdRef.current,
+      seed,
+      mode,
+      ops,
+      activeChunkZ: activeChunkZ + 1,
+      chunkCoords: [
+        [-2, nextCz],
+        [-1, nextCz],
+        [0, nextCz],
+        [1, nextCz],
+        [-2, prevCz],
+        [-1, prevCz],
+        [0, prevCz],
+        [1, prevCz],
+      ],
+    };
+    terrainWorkerRef.current.postMessage(req);
+  }, [seed, mode, ops, activeChunkZ]);
 
   const initialSpawnKeyRef = useRef("");
   useEffect(() => {
@@ -207,27 +267,28 @@ export function TerrainSystem({
     onBoatSpawnReady(built.boatSpawn);
   }, [built.portalPose, built.boatSpawn, onPortalPose, onBoatSpawnReady]);
 
+  const maxAniso = gl.capabilities.getMaxAnisotropy();
   const terrainMat = useMemo(() => createFlatTerrainMaterial(), []);
   const oceanMat = useMemo(() => createOceanWaterMaterial(), []);
-  const roadTex = useMemo(() => createRoadTexture(gl.capabilities.getMaxAnisotropy()), [gl]);
-  const trackTex = useMemo(
-    () => createRacetrackTexture(gl.capabilities.getMaxAnisotropy()),
-    [gl],
-  );
+  const roadTex = useMemo(() => createRoadTexture(maxAniso), [maxAniso]);
+  const goreTex = useMemo(() => createGoreChevronTexture(maxAniso), [maxAniso]);
+  const trackTex = useMemo(() => createRacetrackTexture(maxAniso), [maxAniso]);
 
   useEffect(() => {
     return () => {
       terrainMat.dispose();
       oceanMat.dispose();
       roadTex.dispose();
+      goreTex.dispose();
       trackTex.dispose();
     };
-  }, [terrainMat, oceanMat, roadTex, trackTex]);
+  }, [terrainMat, oceanMat, roadTex, goreTex, trackTex]);
 
-  // High-resolution Coast-Concentrated Ocean Geometry with Exact Seabed Bathymetry (`aSeabedY`)
+  // High-resolution Coast-Concentrated Ocean Geometry memoized strictly on [hasOcean, mode, seed]
   const hasOcean = mode !== "highway";
   const oceanGeo = useMemo(() => {
     if (!hasOcean) return null;
+    const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
     const isIsland = mode === "island";
     const halfSpan = isIsland ? 14500 : 3200;
     const segs = isIsland ? 256 : 220;
@@ -246,37 +307,34 @@ export function TerrainSystem({
       const wx = focusX + halfSpan * ux * (warpLinear + (1 - warpLinear) * ux * ux);
       const wz = focusZ + halfSpan * uz * (warpLinear + (1 - warpLinear) * uz * uz);
       pos.setXYZ(i, wx, 0, wz);
-      seabed[i] = built.sampleSeabedOrGround(wx, wz);
+      seabed[i] = evaluateWildLand(seedInt, mode, wx, wz);
     }
     pos.needsUpdate = true;
     g.setAttribute("aSeabedY", new THREE.BufferAttribute(seabed, 1));
     g.computeBoundingSphere();
     return g;
-  }, [hasOcean, mode, built]);
+  }, [hasOcean, mode, seed]);
 
   useEffect(() => {
     return () => oceanGeo?.dispose();
   }, [oceanGeo]);
 
-  const roadGeo = useMemo(
-    () => buildRoadRibbonGeometry(built.roadSamples, built.roadHalfWidth, built.roadClosed),
-    [built.roadSamples, built.roadHalfWidth, built.roadClosed],
+  const networkRoadGeo = useMemo(
+    () => buildNetworkRibbonGeometry(built.roadBranches),
+    [built.roadBranches],
   );
 
-  const secondaryRoadGeo = useMemo(
-    () =>
-      built.secondaryRoadSamples.length >= 2
-        ? buildRoadRibbonGeometry(built.secondaryRoadSamples, SIDE_METRES, false)
-        : null,
-    [built.secondaryRoadSamples],
+  const splitGoreGeo = useMemo(
+    () => buildSplitGoreGeometry(built.roadGores),
+    [built.roadGores],
   );
 
   useEffect(() => {
     return () => {
-      roadGeo.dispose();
-      secondaryRoadGeo?.dispose();
+      networkRoadGeo.dispose();
+      splitGoreGeo.dispose();
     };
-  }, [roadGeo, secondaryRoadGeo]);
+  }, [networkRoadGeo, splitGoreGeo]);
 
   // SimReady Khronos `.glb` Export via `@khr3/core` `exportKhrGlb`
   useEffect(() => {
@@ -316,8 +374,8 @@ export function TerrainSystem({
       disposables.push(cGeo, cMat);
     });
 
-    if (built.roadSamples.length >= 2) {
-      const rGeo = roadGeo.clone();
+    if (networkRoadGeo.getAttribute("position")) {
+      const rGeo = networkRoadGeo.clone();
       const rMat = new THREE.MeshStandardMaterial({
         color: "#282c32",
         roughness: 0.85,
@@ -344,7 +402,7 @@ export function TerrainSystem({
         setTimeout(() => URL.revokeObjectURL(url), 2000);
       },
     );
-  }, [exportGlbNonce, mode, seed, built.chunks, built.roadSamples.length, roadGeo]);
+  }, [exportGlbNonce, mode, seed, built.chunks, networkRoadGeo]);
 
   const fogHex = mode === "highway" ? "#cfe2f5" : "#bdd6ec";
 
@@ -504,10 +562,11 @@ export function TerrainSystem({
         />
       ))}
 
-      {/* Road / Racetrack / Infinite Highway Spline Ribbon (when present) */}
-      {built.roadSamples.length >= 2 && (
-        <mesh geometry={roadGeo} raycast={NOOP_RAYCAST} receiveShadow>
+      {/* Unified Single-Draw-Call Road Network Ribbon (Island Ring + Splits, Forever Road + Splits, Racetrack, C12) */}
+      {Boolean(networkRoadGeo.getAttribute("position")) && (
+        <mesh geometry={networkRoadGeo} raycast={NOOP_RAYCAST} receiveShadow>
           <meshStandardMaterial
+            color="#ffffff"
             map={mode === "racetrack" ? trackTex : roadTex}
             roughness={0.84}
             metalness={0.05}
@@ -518,19 +577,23 @@ export function TerrainSystem({
         </mesh>
       )}
 
-      {/* Secondary Cross-Avenue Spline Ribbon in C12 Settlement Mode */}
-      {secondaryRoadGeo && (
-        <mesh geometry={secondaryRoadGeo} raycast={NOOP_RAYCAST} receiveShadow>
+      {/* Painted MUTCD Highway Y-Split Gore Chevron Wedges */}
+      {Boolean(splitGoreGeo.getAttribute("position")) && (
+        <mesh geometry={splitGoreGeo} raycast={NOOP_RAYCAST} receiveShadow>
           <meshStandardMaterial
-            map={roadTex}
-            roughness={0.84}
-            metalness={0.05}
+            color="#ffffff"
+            map={goreTex}
+            roughness={0.78}
+            metalness={0.06}
             polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-1}
+            polygonOffsetFactor={-2}
+            polygonOffsetUnits={-2}
           />
         </mesh>
       )}
+
+      {/* Composite 6-Part Highway Bifurcation / Split Guide Signs */}
+      <HighwaySplitSigns signs={built.roadSigns} />
 
       {/* Racetrack Start/Finish Gantry */}
       {startGantry && (
@@ -562,14 +625,10 @@ export function TerrainSystem({
         </group>
       )}
 
-      {/* Interactive Road / Racetrack Spline Control Handles */}
+      {/* Interactive Ring Road / Racetrack / C12 Spline Control Handles */}
       {tool === "road" &&
         built.roadNodes.map((node, idx) => {
-          const sampleIdx = Math.min(
-            built.roadSamples.length - 1,
-            Math.floor((idx / Math.max(1, built.roadNodes.length)) * built.roadSamples.length),
-          );
-          const y = (built.roadSamples[sampleIdx]?.y ?? 6) + 4.5;
+          const y = built.sampleSeabedOrGround(node.x, node.z) + 4.5;
           const isDragging = dragNodeIdx === idx;
           return (
             <group
@@ -582,7 +641,7 @@ export function TerrainSystem({
               }}
             >
               <mesh>
-                <octahedronGeometry args={[4.2, 0]} />
+                <octahedronGeometry args={[mode === "island" ? 9.5 : 4.2, 0]} />
                 <meshStandardMaterial
                   color={isDragging ? "#ef4444" : "#f59e0b"}
                   emissive={isDragging ? "#dc2626" : "#b45309"}
@@ -592,7 +651,7 @@ export function TerrainSystem({
                 />
               </mesh>
               <mesh position={[0, -2.4, 0]}>
-                <cylinderGeometry args={[0.22, 0.22, 4.8, 12]} />
+                <cylinderGeometry args={[0.28, 0.28, 4.8, 12]} />
                 <meshStandardMaterial color="#e2e8f0" roughness={0.5} />
               </mesh>
             </group>

@@ -11,8 +11,12 @@ import {
   type InstanceBatch,
   type PieceKind,
 } from "@khr3/c12";
-import type { ZonePlacement } from "../core/kolmogorov";
-import { createC12FacadeTexture, createC12PaverTexture } from "../shaders/dcps2Terrain";
+import type { RoadSignInstance, ZonePlacement } from "../core/kolmogorov";
+import {
+  createC12FacadeTexture,
+  createC12PaverTexture,
+  createSplitSignTexture,
+} from "../shaders/dcps2Terrain";
 
 const NOOP_RAYCAST = () => null;
 
@@ -495,6 +499,171 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
           </group>
         )}
       </RigidBody>
+    </group>
+  );
+}
+
+/**
+ * Composite 6-Part Procedural Highway Split Guide Sign Assembly:
+ * 1. Cast-concrete breakaway slip-base footing collars (matte concrete, roughness 0.88)
+ * 2. Twin galvanized steel structural posts (metallic steel, roughness 0.34, metalness 0.78)
+ * 3. Horizontal aluminum wind-bracing cross-rails (roughness 0.44, metalness 0.72)
+ * 4. Beveled extruded aluminum sign backing plate (`ExtrudeGeometry`, roughness 0.48, metalness 0.65)
+ * 5. Retroreflective MUTCD W1-7 twin-arrow split sign face (`SRGBColorSpace` texture, roughness 0.22)
+ * 6. Top solar amber hazard beacon housing + emissive amber lens cap
+ */
+export function HighwaySplitSigns({ signs }: { signs: readonly RoadSignInstance[] }) {
+  const { gl } = useThree();
+  const signTex = useMemo(
+    () => createSplitSignTexture(gl.capabilities.getMaxAnisotropy()),
+    [gl],
+  );
+
+  const assets = useMemo(() => {
+    const w = 1.24;
+    const h = 0.66;
+    const r = 0.06;
+    const plateShape = new THREE.Shape();
+    plateShape.moveTo(-w + r, -h);
+    plateShape.lineTo(w - r, -h);
+    plateShape.quadraticCurveTo(w, -h, w, -h + r);
+    plateShape.lineTo(w, h - r);
+    plateShape.quadraticCurveTo(w, h, w - r, h);
+    plateShape.lineTo(-w + r, h);
+    plateShape.quadraticCurveTo(-w, h, -w, h - r);
+    plateShape.lineTo(-w, -h + r);
+    plateShape.quadraticCurveTo(-w, -h, -w + r, -h);
+
+    const backingGeo = new THREE.ExtrudeGeometry(plateShape, {
+      depth: 0.045,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    backingGeo.translate(0, 2.75, -0.022);
+    backingGeo.computeVertexNormals();
+
+    const footingL = new THREE.CylinderGeometry(0.16, 0.21, 0.28, 12);
+    footingL.translate(-0.68, 0.14, 0);
+    const footingR = new THREE.CylinderGeometry(0.16, 0.21, 0.28, 12);
+    footingR.translate(0.68, 0.14, 0);
+    const footingsGeo = mergeParts([footingL, footingR]);
+
+    const postL = new THREE.CylinderGeometry(0.055, 0.062, 3.35, 10);
+    postL.translate(-0.68, 1.72, -0.08);
+    const postR = new THREE.CylinderGeometry(0.055, 0.062, 3.35, 10);
+    postR.translate(0.68, 1.72, -0.08);
+    const railTop = new THREE.BoxGeometry(2.18, 0.07, 0.07);
+    railTop.translate(0, 3.12, -0.05);
+    const railBot = new THREE.BoxGeometry(2.18, 0.07, 0.07);
+    railBot.translate(0, 2.38, -0.05);
+    const mastBeacon = new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8);
+    mastBeacon.translate(0, 3.56, -0.02);
+    const steelGeo = mergeParts([postL, postR, railTop, railBot, mastBeacon]);
+
+    const faceGeo = new THREE.PlaneGeometry(2.38, 1.24);
+    faceGeo.translate(0, 2.75, 0.042);
+
+    const beaconCapGeo = new THREE.SphereGeometry(0.11, 14, 10);
+    beaconCapGeo.translate(0, 3.82, -0.02);
+
+    const concreteMat = new THREE.MeshStandardMaterial({
+      color: "#94a3b8",
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: "#cbd5e1",
+      roughness: 0.34,
+      metalness: 0.78,
+    });
+    const backingMat = new THREE.MeshStandardMaterial({
+      color: "#64748b",
+      roughness: 0.52,
+      metalness: 0.64,
+    });
+    const faceMat = new THREE.MeshStandardMaterial({
+      color: "#ffffff",
+      map: signTex,
+      roughness: 0.22,
+      metalness: 0.12,
+    });
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: "#f59e0b",
+      emissive: "#d97706",
+      emissiveIntensity: 0.85,
+      roughness: 0.18,
+      metalness: 0.1,
+    });
+
+    return {
+      footingsGeo,
+      steelGeo,
+      backingGeo,
+      faceGeo,
+      beaconCapGeo,
+      concreteMat,
+      steelMat,
+      backingMat,
+      faceMat,
+      beaconMat,
+    };
+  }, [signTex]);
+
+  useEffect(() => {
+    return () => {
+      assets.footingsGeo.dispose();
+      assets.steelGeo.dispose();
+      assets.backingGeo.dispose();
+      assets.faceGeo.dispose();
+      assets.beaconCapGeo.dispose();
+      assets.concreteMat.dispose();
+      assets.steelMat.dispose();
+      assets.backingMat.dispose();
+      assets.faceMat.dispose();
+      assets.beaconMat.dispose();
+      signTex.dispose();
+    };
+  }, [assets, signTex]);
+
+  if (signs.length === 0) return null;
+
+  return (
+    <group>
+      {signs.map((s, idx) => (
+        <group key={idx} position={[s.x, s.y, s.z]} rotation={[0, s.rotY, 0]}>
+          <mesh
+            geometry={assets.footingsGeo}
+            material={assets.concreteMat}
+            raycast={NOOP_RAYCAST}
+            castShadow
+            receiveShadow
+          />
+          <mesh
+            geometry={assets.steelGeo}
+            material={assets.steelMat}
+            raycast={NOOP_RAYCAST}
+            castShadow
+          />
+          <mesh
+            geometry={assets.backingGeo}
+            material={assets.backingMat}
+            raycast={NOOP_RAYCAST}
+            castShadow
+          />
+          <mesh
+            geometry={assets.faceGeo}
+            material={assets.faceMat}
+            raycast={NOOP_RAYCAST}
+          />
+          <mesh
+            geometry={assets.beaconCapGeo}
+            material={assets.beaconMat}
+            raycast={NOOP_RAYCAST}
+          />
+        </group>
+      ))}
     </group>
   );
 }
