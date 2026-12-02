@@ -589,12 +589,17 @@ function evaluateIslandGeologyFast(
     const desertWarp1 = fbmC2(sCont + 419, x * 0.00095, z * 0.00095, 3) * 0.30;
     const desertWarp2 = fbmC2(sDetail + 461, x * 0.0024, z * 0.0024, 2) * 0.10;
     const dDesert = Math.sqrt(rawDesertR2) + desertWarp1 + desertWarp2;
-    desertMask =
+    const desertHeightBlend =
       (1.0 - smoothstep(0.56, 1.08, dDesert)) *
       smoothstep(0, 90, distInland) *
       (1.0 - smoothstep(145.0, 275.0, h));
 
-    if (desertMask > 0.001) {
+    desertMask =
+      (1.0 - smoothstep(0.76, 0.94, dDesert)) *
+      smoothstep(8, 55, distInland) *
+      (1.0 - smoothstep(155.0, 215.0, h));
+
+    if (desertHeightBlend > 0.001) {
       // Silky-smooth open desert plain (+24.2m .. +27.6m, < 1.8% slope) — zero punishing waffle ridges!
       const broadSwell = fbmC2(sCont + 787, x * 0.0015, z * 0.0015, 2, 0.45) * 1.55;
       const windSheet =
@@ -607,7 +612,7 @@ function evaluateIslandGeologyFast(
         ) * 0.48;
       const coastPlainTaper = smoothstep(6, 155, distInland);
       const playaTarget = 3.0 + coastPlainTaper * (22.8 + broadSwell + windSheet);
-      h = h + (playaTarget - h) * (desertMask * 0.95);
+      h = h + (playaTarget - h) * (desertHeightBlend * 0.95);
     }
   }
 
@@ -646,7 +651,7 @@ function evaluateIslandGeologyFast(
         h = h + (springBed - h) * shoreBlend;
       }
 
-      oasisMask = (1.0 - smoothstep(0.84, 1.24, rOasis)) * smoothstep(0.46, 0.88, rOasis + 0.22);
+      oasisMask = (1.0 - smoothstep(0.96, 1.14, rOasis)) * smoothstep(0.52, 0.76, rOasis + 0.22);
     }
   }
 

@@ -32,6 +32,7 @@ import {
   createOceanWaterMaterial,
   createRacetrackTexture,
   createRoadTexture,
+  createTerrainSplatTextures,
 } from "../shaders/dcps2Terrain";
 import {
   C12BatchRenderer,
@@ -171,6 +172,7 @@ interface TerrainSystemProps {
   onSpawnReady: (spawn: [number, number, number]) => void;
   onBoatSpawnReady: (pose: { pos: [number, number, number]; rotY: number } | null) => void;
   onPortalPose: (pose: { pos: [number, number, number]; rotY: number } | null) => void;
+  onFloorSamplerReady: (fn: (x: number, z: number) => number) => void;
   setOrbitEnabled: (enabled: boolean) => void;
 }
 
@@ -178,6 +180,7 @@ export function TerrainSystem({
   onSpawnReady,
   onBoatSpawnReady,
   onPortalPose,
+  onFloorSamplerReady,
   setOrbitEnabled,
 }: TerrainSystemProps) {
   const seed = useEditorStore((s) => s.seed);
@@ -265,10 +268,12 @@ export function TerrainSystem({
   useEffect(() => {
     onPortalPose(built.portalPose);
     onBoatSpawnReady(built.boatSpawn);
-  }, [built.portalPose, built.boatSpawn, onPortalPose, onBoatSpawnReady]);
+    onFloorSamplerReady(built.sampleSeabedOrGround);
+  }, [built.portalPose, built.boatSpawn, built.sampleSeabedOrGround, onPortalPose, onBoatSpawnReady, onFloorSamplerReady]);
 
   const maxAniso = gl.capabilities.getMaxAnisotropy();
-  const terrainMat = useMemo(() => createFlatTerrainMaterial(), []);
+  const splatTextures = useMemo(() => createTerrainSplatTextures(maxAniso), [maxAniso]);
+  const terrainMat = useMemo(() => createFlatTerrainMaterial(splatTextures), [splatTextures]);
   const oceanMat = useMemo(() => createOceanWaterMaterial(), []);
   const roadTex = useMemo(() => createRoadTexture(maxAniso), [maxAniso]);
   const goreTex = useMemo(() => createGoreChevronTexture(maxAniso), [maxAniso]);
@@ -277,12 +282,13 @@ export function TerrainSystem({
   useEffect(() => {
     return () => {
       terrainMat.dispose();
+      splatTextures.dispose();
       oceanMat.dispose();
       roadTex.dispose();
       goreTex.dispose();
       trackTex.dispose();
     };
-  }, [terrainMat, oceanMat, roadTex, goreTex, trackTex]);
+  }, [terrainMat, splatTextures, oceanMat, roadTex, goreTex, trackTex]);
 
   // High-resolution Coast-Concentrated Ocean Geometry memoized strictly on [hasOcean, mode, seed]
   const hasOcean = mode !== "highway";
@@ -418,8 +424,8 @@ export function TerrainSystem({
       tool === "zone" && zonePreset === "C12" ? 1.0 : 0.0;
     terrainMat.uniforms.uAridBlend.value = mode === "highway" ? 1.0 : 0.0;
 
-    const fogNear = mode === "island" ? 3200.0 : 1150.0;
-    const fogFar = mode === "island" ? 11800.0 : 3600.0;
+    const fogNear = mode === "island" ? 7200.0 : 2100.0;
+    const fogFar = mode === "island" ? 15200.0 : 4600.0;
     terrainMat.uniforms.uFogNear.value = fogNear;
     terrainMat.uniforms.uFogFar.value = fogFar;
     oceanMat.uniforms.uFogNear.value = fogNear;

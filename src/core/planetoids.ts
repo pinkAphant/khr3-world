@@ -11,6 +11,7 @@ export interface PlanetoidSpec {
   oceanRadiusM: number;
   atmosphereHex: string | null;
   palette: "terra" | "moon" | "cryo";
+  sampleRadius: (nx: number, ny: number, nz: number) => number;
 }
 
 export interface BuiltPlanetoidMesh {
@@ -26,7 +27,7 @@ export function getPlanetoidSpecs(seed: string): PlanetoidSpec[] {
   const moonAngle = 0.58 + rng() * 0.35;
   const cryoAngle = moonAngle + 2.28 + rng() * 0.3;
 
-  return [
+  const baseSpecs: Array<Omit<PlanetoidSpec, "sampleRadius">> = [
     {
       id: "alpha-terra",
       center: new THREE.Vector3(0, 0, 0),
@@ -66,6 +67,12 @@ export function getPlanetoidSpecs(seed: string): PlanetoidSpec[] {
       palette: "cryo",
     },
   ];
+
+  return baseSpecs.map((s) => {
+    const spec = s as PlanetoidSpec;
+    spec.sampleRadius = createPlanetRadiusEvaluator(seed, spec);
+    return spec;
+  });
 }
 
 /**

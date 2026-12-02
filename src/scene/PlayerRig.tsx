@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
+import { CuboidCollider, RigidBody, useRapier, type RapierRigidBody } from "@react-three/rapier";
 import { Ecctrl, type EcctrlHandle } from "@pinkaphant/ecctrl";
 import type { EcctrlVehicleHandle } from "@pinkaphant/ecctrl/vehicle";
 import {
@@ -12,6 +12,10 @@ import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import { KhrVehicle, type KhrVehicleJointsHandle } from "@khr3/core/vehicle";
 import { useQuery } from "koota/react";
 import type { Entity } from "koota";
+import {
+  clampCameraOutsidePlanetoids,
+  evaluateSafePlanarCameraFloor,
+} from "../core/cameraGuard";
 import { CHUNK_SIZE, LAKE_WATER_LEVEL, OASIS_WATER_LEVEL, WATER_LEVEL } from "../core/kolmogorov";
 import {
   acquireMathCarInstance,
@@ -109,11 +113,15 @@ interface PlayerRigProps {
   spawnPoint: [number, number, number];
   boatSpawn: { pos: [number, number, number]; rotY: number } | null;
   portalPose: { pos: [number, number, number]; rotY: number } | null;
+  floorSamplerRef: React.RefObject<(x: number, z: number) => number>;
   netRef: React.RefObject<PartySyncHandle>;
 }
 
 const _camTarget = new THREE.Vector3();
+const _dampedLookTarget = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
+const _rayAnchor = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
 const _camTangentZ = new THREE.Vector3();
 const _camTangentX = new THREE.Vector3();
 const _refForward = new THREE.Vector3(0, 0, 1);
@@ -124,7 +132,13 @@ const _uprightQuat = new THREE.Quaternion();
 const _boatPosVec = new THREE.Vector3();
 const _velVec = new THREE.Vector3();
 
-export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerRigProps) {
+export function PlayerRig({
+  spawnPoint,
+  boatSpawn,
+  portalPose,
+  floorSamplerRef,
+  netRef,
+}: PlayerRigProps) {
   const seed = useEditorStore((s) => s.seed);
   const tool = useEditorStore((s) => s.tool);
   const mode = useEditorStore((s) => s.mode);
@@ -132,6 +146,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
   const cycleDriveMode = useEditorStore((s) => s.cycleDriveMode);
   const setMode = useEditorStore((s) => s.setMode);
   const setActiveChunkZ = useEditorStore((s) => s.setActiveChunkZ);
+  const { rapier, world: rapierWorld } = useRapier();
 
   const [localSpawn, setLocalSpawn] = useState<[number, number, number]>(spawnPoint);
   const lastActivePosRef = useRef<THREE.Vector3>(new THREE.Vector3(...spawnPoint));
@@ -157,18 +172,35 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
   const doorsOpenRef = useRef(false);
   const hoodOpenRef = useRef(false);
 
-  const { camera, invalidate } = useThree();
+  const { camera, gl, invalidate } = useThree();
+
+  // Kolmo-style centered vehicle chase + [V] cockpit camera state
+  const cockpitModeRef = useRef(false);
+  const orbitYawRef = useRef(0);
+  const orbitPitchRef = useRef(0.24);
+  const chaseZoomRef = useRef(1.0);
+  const draggingLookRef = useRef(false);
+  const lastPtrRef = useRef({ x: 0, y: 0 });
+  const rapierRay = useMemo(
+    () => new rapier.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }),
+    [rapier],
+  );
+
+  const planetSpecs = useMemo(
+    () => (mode === "planet" ? getPlanetoidSpecs(seed) : []),
+    [mode, seed],
+  );
 
   const planetOceanSpec = useMemo(() => {
-    if (mode !== "planet") return null;
-    const p = getPlanetoidSpecs(seed)[0];
+    if (mode !== "planet" || planetSpecs.length === 0) return null;
+    const p = planetSpecs[0];
     return {
       kind: "spherical" as const,
       center: p.center.clone(),
       radiusM: p.oceanRadiusM,
       densityKgM3: 1025,
     };
-  }, [mode, seed]);
+  }, [mode, planetSpecs]);
 
   const toggleCarDoors = useMemo(
     () => () => {
@@ -304,12 +336,20 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
             toggleCarHood();
           }
           break;
+        case "KeyV":
+          if (down && !e.repeat && useEditorStore.getState().tool === "play") {
+            cockpitModeRef.current = !cockpitModeRef.current;
+            invalidate();
+          }
+          break;
         case "KeyE":
           if (down && !e.repeat && useEditorStore.getState().tool === "play") {
             const p = lastActivePosRef.current;
             const u = lastActiveUpRef.current;
             setLocalSpawn([p.x + u.x * 1.2, p.y + u.y * 1.2, p.z + u.z * 1.2]);
             initializedCamRef.current = false;
+            cockpitModeRef.current = false;
+            orbitYawRef.current = 0;
             cycleDriveMode();
           }
           break;
@@ -331,6 +371,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
               activeRb.setLinvel({ x: 0, y: 0, z: 0 }, true);
               activeRb.setAngvel({ x: 0, y: 0, z: 0 }, true);
               jointsRef.current?.syncBodiesToParent();
+              orbitYawRef.current = 0;
             }
           }
           break;
@@ -348,6 +389,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         run: false,
         jump: false,
       };
+      draggingLookRef.current = false;
     };
 
     window.addEventListener("keydown", onDown);
@@ -358,10 +400,73 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [cycleDriveMode, toggleCarDoors, toggleCarHood]);
+  }, [cycleDriveMode, toggleCarDoors, toggleCarHood, invalidate]);
+
+  // Pointer-drag free-look & wheel zoom for Car / Boat chase camera (clamped to safe positive pitch)
+  useEffect(() => {
+    if (tool !== "play" || driveMode === "foot") {
+      draggingLookRef.current = false;
+      return;
+    }
+
+    const dom = gl.domElement;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.button !== 2) return;
+      draggingLookRef.current = true;
+      lastPtrRef.current = { x: e.clientX, y: e.clientY };
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!draggingLookRef.current) return;
+      const dx = e.clientX - lastPtrRef.current.x;
+      const dy = e.clientY - lastPtrRef.current.y;
+      lastPtrRef.current = { x: e.clientX, y: e.clientY };
+      orbitYawRef.current -= dx * 0.0055;
+      orbitPitchRef.current = THREE.MathUtils.clamp(
+        orbitPitchRef.current + dy * 0.0045,
+        0.08,
+        0.68,
+      );
+      invalidate();
+    };
+    const onPointerUp = () => {
+      draggingLookRef.current = false;
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      chaseZoomRef.current = THREE.MathUtils.clamp(
+        chaseZoomRef.current + Math.sign(e.deltaY) * 0.1,
+        0.62,
+        2.2,
+      );
+      invalidate();
+    };
+    const onContext = (e: MouseEvent) => e.preventDefault();
+
+    dom.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    dom.addEventListener("wheel", onWheel, { passive: false });
+    dom.addEventListener("contextmenu", onContext);
+
+    return () => {
+      dom.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      dom.removeEventListener("wheel", onWheel);
+      dom.removeEventListener("contextmenu", onContext);
+    };
+  }, [tool, driveMode, gl, invalidate]);
 
   useEffect(() => {
-    if (tool === "play") initializedCamRef.current = false;
+    if (tool === "play") {
+      initializedCamRef.current = false;
+      cockpitModeRef.current = false;
+      orbitYawRef.current = 0;
+      orbitPitchRef.current = driveMode === "boat" ? 0.27 : 0.24;
+      chaseZoomRef.current = 1.0;
+    }
   }, [tool, driveMode]);
 
   useFrame((state, dt) => {
@@ -389,7 +494,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
 
     if (driveMode === "car") {
       const veh = vehicleRef.current;
-      if (!veh) return;
+      if (!veh || !veh.body || !veh.body.isValid()) return;
       veh.setMovement({
         forward: k.forward,
         backward: k.backward,
@@ -397,7 +502,9 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         steerRight: k.rightward,
         brake: k.jump,
       });
-      activePos = veh.currPos;
+      const tr = veh.body.translation();
+      _boatPosVec.set(tr.x, tr.y, tr.z);
+      activePos = _boatPosVec;
       activeUp = veh.upAxis;
       activeBody = veh.body;
 
@@ -492,7 +599,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
       }
     } else {
       const chr = ecctrlRef.current;
-      if (!chr) return;
+      if (!chr || !chr.body || !chr.body.isValid()) return;
       chr.setMovement({
         forward: k.forward,
         backward: k.backward,
@@ -501,7 +608,9 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
         run: k.run,
         jump: k.jump,
       });
-      activePos = chr.currPos;
+      const tr = chr.body.translation();
+      _boatPosVec.set(tr.x, tr.y, tr.z);
+      activePos = _boatPosVec;
       activeUp = chr.upAxis;
       activeBody = chr.body;
       const walkKmh = Math.round(chr.currLinVel.length() * 3.6);
@@ -516,54 +625,212 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
     lastActivePosRef.current.copy(activePos);
     lastActiveUpRef.current.copy(activeUp);
 
-    if (camCtrlRef.current) {
-      if (mode === "planet") {
-        _smoothedUp.lerp(activeUp, 1 - Math.exp(-8 * dt)).normalize();
+    const frameDt = Math.min(dt, 0.05);
+    if (mode === "planet") {
+      _smoothedUp.lerp(activeUp, 1 - Math.exp(-8 * frameDt)).normalize();
+    } else {
+      _smoothedUp.set(0, 1, 0);
+    }
+
+    if (driveMode === "foot") {
+      if (camCtrlRef.current) {
         camCtrlRef.current.setUp(_smoothedUp);
-      } else if (_smoothedUp.distanceToSquared(_worldUp) > 1e-4) {
-        _smoothedUp.set(0, 1, 0);
-        camCtrlRef.current.setUp(_smoothedUp);
+        _camTarget.copy(activePos).addScaledVector(_smoothedUp, 0.92);
+
+        if (!initializedCamRef.current) {
+          initializedCamRef.current = true;
+          const rot = activeBody.rotation();
+          _uprightQuat.set(rot.x, rot.y, rot.z, rot.w);
+          _camTangentZ.set(0, 0, 1).applyQuaternion(_uprightQuat).projectOnPlane(_smoothedUp);
+          if (_camTangentZ.lengthSq() < 1e-4) _camTangentZ.copy(_refForward).projectOnPlane(_smoothedUp);
+          if (_camTangentZ.lengthSq() < 1e-4) _camTangentZ.copy(_refRight).projectOnPlane(_smoothedUp);
+          _camTangentZ.normalize();
+          _camTangentX.crossVectors(_smoothedUp, _camTangentZ).normalize();
+
+          _camPos
+            .copy(activePos)
+            .addScaledVector(_smoothedUp, 2.65)
+            .addScaledVector(_camTangentZ, -5.8)
+            .addScaledVector(_camTangentX, 0.65);
+
+          if (mode === "planet") {
+            clampCameraOutsidePlanetoids(_camPos, planetSpecs, 1.5);
+          } else {
+            const minFloor = evaluateSafePlanarCameraFloor(
+              mode,
+              _camPos.x,
+              _camPos.z,
+              floorSamplerRef.current,
+              1.4,
+            );
+            if (_camPos.y < minFloor) _camPos.y = minFloor;
+          }
+
+          void camCtrlRef.current.setLookAt(
+            _camPos.x,
+            _camPos.y,
+            _camPos.z,
+            _camTarget.x,
+            _camTarget.y,
+            _camTarget.z,
+            false,
+          );
+        } else {
+          void camCtrlRef.current.moveTo(_camTarget.x, _camTarget.y, _camTarget.z, false);
+        }
+
+        // Spring-arm fixed-geometry raycast + hard floor clamp so foot camera can never clip underground
+        _rayDir.subVectors(camera.position, _camTarget);
+        const rayLen = _rayDir.length();
+        if (rayLen > 0.35) {
+          _rayDir.multiplyScalar(1 / rayLen);
+          rapierRay.origin.x = _camTarget.x;
+          rapierRay.origin.y = _camTarget.y;
+          rapierRay.origin.z = _camTarget.z;
+          rapierRay.dir.x = _rayDir.x;
+          rapierRay.dir.y = _rayDir.y;
+          rapierRay.dir.z = _rayDir.z;
+          const hit = rapierWorld.castRay(
+            rapierRay,
+            rayLen,
+            true,
+            rapier.QueryFilterFlags.ONLY_FIXED,
+          );
+          if (hit && hit.timeOfImpact < rayLen) {
+            camera.position
+              .copy(_camTarget)
+              .addScaledVector(_rayDir, Math.max(1.2, hit.timeOfImpact - 0.35));
+          }
+        }
+        if (mode === "planet") {
+          clampCameraOutsidePlanetoids(camera.position, planetSpecs, 1.35);
+        } else {
+          const minFootFloor = evaluateSafePlanarCameraFloor(
+            mode,
+            camera.position.x,
+            camera.position.z,
+            floorSamplerRef.current,
+            1.3,
+          );
+          if (camera.position.y < minFootFloor) {
+            camera.position.y = minFootFloor;
+          }
+        }
+      }
+    } else {
+      // @pinkaphant/kolmo KolmoVehicleMount-aligned centered damped chase + [V] cockpit camera
+      const isCar = driveMode === "car";
+      const rot = activeBody.rotation();
+      _uprightQuat.set(rot.x, rot.y, rot.z, rot.w);
+      _camTangentZ.set(0, 0, 1).applyQuaternion(_uprightQuat).projectOnPlane(_smoothedUp);
+      if (_camTangentZ.lengthSq() < 1e-4) _camTangentZ.copy(_refForward).projectOnPlane(_smoothedUp);
+      if (_camTangentZ.lengthSq() < 1e-4) _camTangentZ.copy(_refRight).projectOnPlane(_smoothedUp);
+      _camTangentZ.normalize();
+
+      const lv = activeBody.linvel();
+      const speedMs = Math.hypot(lv.x, lv.y, lv.z);
+      if (!draggingLookRef.current && speedMs > 1.2 && Math.abs(orbitYawRef.current) > 1e-4) {
+        orbitYawRef.current *= Math.exp(-2.4 * frameDt);
       }
 
-      const eyeLift = driveMode === "foot" ? 0.92 : driveMode === "car" ? 0.96 : 1.25;
-      _camTarget.copy(activePos).addScaledVector(_smoothedUp, eyeLift);
-
-      if (!initializedCamRef.current) {
-        initializedCamRef.current = true;
-        // Build local orthonormal horizon frame aligned with active vehicle heading!
-        const rot = activeBody.rotation();
-        _uprightQuat.set(rot.x, rot.y, rot.z, rot.w);
-        _camTangentZ.set(0, 0, 1).applyQuaternion(_uprightQuat).projectOnPlane(_smoothedUp);
-        if (_camTangentZ.lengthSq() < 1e-4) {
-          _camTangentZ.copy(_refForward).projectOnPlane(_smoothedUp);
-        }
-        if (_camTangentZ.lengthSq() < 1e-4) {
-          _camTangentZ.copy(_refRight).projectOnPlane(_smoothedUp);
-        }
-        _camTangentZ.normalize();
-        _camTangentX.crossVectors(_smoothedUp, _camTangentZ).normalize();
-
-        const backDist = driveMode === "car" ? -5.8 : driveMode === "boat" ? -8.8 : -6.6;
-        const sideDist = driveMode === "car" ? 2.15 : driveMode === "boat" ? 1.85 : 1.4;
-        const heightDist = driveMode === "car" ? 2.05 : driveMode === "boat" ? 2.85 : 3.2;
-
+      if (cockpitModeRef.current) {
         _camPos
           .copy(activePos)
-          .addScaledVector(_smoothedUp, heightDist)
-          .addScaledVector(_camTangentZ, backDist)
-          .addScaledVector(_camTangentX, sideDist);
-
-        void camCtrlRef.current.setLookAt(
-          _camPos.x,
-          _camPos.y,
-          _camPos.z,
-          _camTarget.x,
-          _camTarget.y,
-          _camTarget.z,
-          false,
-        );
+          .addScaledVector(_smoothedUp, isCar ? 0.94 : 1.18)
+          .addScaledVector(_camTangentZ, isCar ? 0.08 : -0.18);
+        _camTarget
+          .copy(activePos)
+          .addScaledVector(_smoothedUp, isCar ? 0.86 : 1.06)
+          .addScaledVector(_camTangentZ, 16.0);
+        camera.position.copy(_camPos);
+        camera.up.copy(_smoothedUp);
+        camera.lookAt(_camTarget);
       } else {
-        void camCtrlRef.current.moveTo(_camTarget.x, _camTarget.y, _camTarget.z, true);
+        if (Math.abs(orbitYawRef.current) > 1e-5) {
+          _camTangentZ.applyAxisAngle(_smoothedUp, orbitYawRef.current);
+        }
+
+        const baseDist = (isCar ? 6.8 : 9.6) * chaseZoomRef.current;
+        const pitch = orbitPitchRef.current;
+
+        _rayAnchor.copy(activePos).addScaledVector(_smoothedUp, isCar ? 1.18 : 1.45);
+        _camPos
+          .copy(activePos)
+          .addScaledVector(_camTangentZ, -baseDist * Math.cos(pitch))
+          .addScaledVector(_smoothedUp, (isCar ? 0.68 : 0.88) + baseDist * Math.sin(pitch));
+
+        // 1. Rapier ONLY_FIXED spring-arm raycast (ignores vehicle chassis, doors, & hood!)
+        _rayDir.subVectors(_camPos, _rayAnchor);
+        const rayLen = _rayDir.length();
+        if (rayLen > 0.25) {
+          _rayDir.multiplyScalar(1 / rayLen);
+          rapierRay.origin.x = _rayAnchor.x;
+          rapierRay.origin.y = _rayAnchor.y;
+          rapierRay.origin.z = _rayAnchor.z;
+          rapierRay.dir.x = _rayDir.x;
+          rapierRay.dir.y = _rayDir.y;
+          rapierRay.dir.z = _rayDir.z;
+          const hit = rapierWorld.castRay(
+            rapierRay,
+            rayLen,
+            true,
+            rapier.QueryFilterFlags.ONLY_FIXED,
+          );
+          if (hit && hit.timeOfImpact < rayLen) {
+            _camPos
+              .copy(_rayAnchor)
+              .addScaledVector(_rayDir, Math.max(1.75, hit.timeOfImpact - 0.42));
+          }
+        }
+
+        // 2. Analytical terrain + water + planetoid safety floor on goal
+        if (mode === "planet") {
+          clampCameraOutsidePlanetoids(_camPos, planetSpecs, 1.65);
+        } else {
+          const minGoalFloor = evaluateSafePlanarCameraFloor(
+            mode,
+            _camPos.x,
+            _camPos.z,
+            floorSamplerRef.current,
+            1.45,
+          );
+          if (_camPos.y < minGoalFloor) {
+            _camPos.y = minGoalFloor;
+          }
+        }
+
+        _camTarget
+          .copy(activePos)
+          .addScaledVector(_camTangentZ, isCar ? 3.6 : 4.6)
+          .addScaledVector(_smoothedUp, isCar ? 0.72 : 0.92);
+
+        if (!initializedCamRef.current || camera.position.distanceToSquared(_camPos) > 625) {
+          initializedCamRef.current = true;
+          camera.position.copy(_camPos);
+          _dampedLookTarget.copy(_camTarget);
+        } else {
+          camera.position.lerp(_camPos, 1 - Math.exp(-10.5 * frameDt));
+          _dampedLookTarget.lerp(_camTarget, 1 - Math.exp(-14.0 * frameDt));
+        }
+
+        // 3. Post-damping hard floor guarantee so inter-frame ridge crossings never clip 1mm underground
+        if (mode === "planet") {
+          clampCameraOutsidePlanetoids(camera.position, planetSpecs, 1.45);
+        } else {
+          const postFloor = evaluateSafePlanarCameraFloor(
+            mode,
+            camera.position.x,
+            camera.position.z,
+            floorSamplerRef.current,
+            1.3,
+          );
+          if (camera.position.y < postFloor) {
+            camera.position.y = postFloor;
+          }
+        }
+
+        camera.up.copy(_smoothedUp);
+        camera.lookAt(_dampedLookTarget);
       }
     }
 
@@ -614,13 +881,16 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
     <>
       {tool === "play" && (
         <>
-          <EcctrlCameraControls
-            ref={camCtrlRef}
-            minDistance={2.6}
-            maxDistance={38}
-            maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.485}
-            smoothTime={0.07}
-          />
+          {driveMode === "foot" && (
+            <EcctrlCameraControls
+              ref={camCtrlRef}
+              minDistance={2.8}
+              maxDistance={24}
+              minPolarAngle={0.18}
+              maxPolarAngle={mode === "planet" ? Math.PI - 0.18 : Math.PI * 0.43}
+              smoothTime={0.07}
+            />
+          )}
 
           {driveMode === "car" && (
             <MountedMathCar

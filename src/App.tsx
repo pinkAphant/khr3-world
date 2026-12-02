@@ -7,8 +7,15 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { PhysicsWorld } from "@khr3/core";
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import { WorldProvider } from "koota/react";
+import { seedFrom } from "@khr3/roads";
+import { clampOrbitCameraAndTarget } from "./core/cameraGuard";
 import { detectSoftwareGl } from "./core/glCapabilities";
-import { ISLAND_CAMERA_PRESETS, type IslandFocusId } from "./core/kolmogorov";
+import {
+  evaluateWildLand,
+  ISLAND_CAMERA_PRESETS,
+  sanitizeSeed,
+  type IslandFocusId,
+} from "./core/kolmogorov";
 import {
   evaluateMultiPlanetGravity,
   getPlanetoidSpecs,
@@ -183,9 +190,87 @@ function SceneAtmosphere() {
       mode === "planet"
         ? null
         : mode === "island"
-          ? new THREE.Fog(bgHex, 3200, 11800)
-          : new THREE.Fog(bgHex, 1150, 3600);
+          ? new THREE.Fog(bgHex, 7200, 15200)
+          : new THREE.Fog(bgHex, 2100, 4600);
   }, [mode, scene]);
+
+  return null;
+}
+
+/** Prevents editor OrbitControls camera or pivot from ever going underground or underwater */
+function EditorCameraGuard({
+  orbitRef,
+  floorSamplerRef,
+}: {
+  orbitRef: React.RefObject<OrbitControlsImpl | null>;
+  floorSamplerRef: React.RefObject<(x: number, z: number) => number>;
+}) {
+  const seed = useEditorStore((s) => s.seed);
+  const mode = useEditorStore((s) => s.mode);
+  const tool = useEditorStore((s) => s.tool);
+  const activeChunkZ = useEditorStore((s) => s.activeChunkZ);
+  const { camera, invalidate } = useThree();
+
+  const planetSpecs = useMemo(
+    () => (mode === "planet" ? getPlanetoidSpecs(seed) : []),
+    [mode, seed],
+  );
+
+  useEffect(() => {
+    if (tool !== "play" && mode !== "planet") {
+      camera.up.set(0, 1, 0);
+    }
+  }, [tool, mode, camera]);
+
+  useEffect(() => {
+    const ctrl = orbitRef.current;
+    if (!ctrl || tool === "play") return;
+
+    let guarding = false;
+    const onChange = () => {
+      if (guarding) return;
+      guarding = true;
+      const clamped = clampOrbitCameraAndTarget(
+        mode,
+        activeChunkZ,
+        camera.position,
+        ctrl.target,
+        floorSamplerRef.current,
+        planetSpecs,
+      );
+      if (clamped) {
+        camera.lookAt(ctrl.target);
+      }
+      if (IS_SOFTWARE_GL) {
+        invalidate();
+      }
+      guarding = false;
+    };
+
+    ctrl.addEventListener("change", onChange);
+    onChange();
+    return () => {
+      ctrl.removeEventListener("change", onChange);
+    };
+  }, [orbitRef, floorSamplerRef, mode, tool, activeChunkZ, planetSpecs, camera, invalidate]);
+
+  useFrame(() => {
+    const ctrl = orbitRef.current;
+    if (!ctrl || tool === "play") return;
+    if (
+      clampOrbitCameraAndTarget(
+        mode,
+        activeChunkZ,
+        camera.position,
+        ctrl.target,
+        floorSamplerRef.current,
+        planetSpecs,
+      )
+    ) {
+      camera.lookAt(ctrl.target);
+      if (IS_SOFTWARE_GL) invalidate();
+    }
+  });
 
   return null;
 }
@@ -331,9 +416,20 @@ function CustomGravityBridge() {
 
 export function App() {
   const netRef = usePartySync();
+  const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
   const orbitRef = useRef<OrbitControlsImpl>(null);
+
+  const fallbackSampler = useMemo(() => {
+    const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
+    return (x: number, z: number) => evaluateWildLand(seedInt, mode, x, z);
+  }, [seed, mode]);
+
+  const floorSamplerRef = useRef<(x: number, z: number) => number>(fallbackSampler);
+  useEffect(() => {
+    floorSamplerRef.current = fallbackSampler;
+  }, [fallbackSampler]);
 
   const [spawnPoint, setSpawnPoint] = useState<[number, number, number]>([680, 42, 420]);
   const [boatSpawn, setBoatSpawn] = useState<{
@@ -364,6 +460,10 @@ export function App() {
     [],
   );
 
+  const handleFloorSamplerReady = useCallback((fn: (x: number, z: number) => number) => {
+    floorSamplerRef.current = fn;
+  }, []);
+
   return (
     <WorldProvider world={ecsWorld}>
       <div className="relative w-full h-full overflow-hidden bg-[#0b1320]">
@@ -384,6 +484,7 @@ export function App() {
           <AtmosphericSkyDome />
           <CustomGravityBridge />
           <TopologyCameraFramer orbitRef={orbitRef} />
+          <EditorCameraGuard orbitRef={orbitRef} floorSamplerRef={floorSamplerRef} />
 
           {/* Crisp Dreamcast++ / PS2 Golden Key Sun + Cerulean Sky Hemisphere Fill */}
           <hemisphereLight args={["#cce4fc", "#594836", 0.80]} />
@@ -414,9 +515,13 @@ export function App() {
               enabled={orbitEnabled}
               enableDamping={!IS_SOFTWARE_GL}
               dampingFactor={0.08}
+              screenSpacePanning={false}
+              zoomSpeed={0.9}
+              rotateSpeed={0.78}
+              panSpeed={0.85}
               maxDistance={7200}
               minDistance={8}
-              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.49}
+              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.475}
             />
           )}
 
@@ -432,6 +537,7 @@ export function App() {
                 onSpawnReady={handleSpawnReady}
                 onBoatSpawnReady={handleBoatSpawnReady}
                 onPortalPose={handlePortalPose}
+                onFloorSamplerReady={handleFloorSamplerReady}
                 setOrbitEnabled={setOrbitEnabled}
               />
             )}
@@ -440,6 +546,7 @@ export function App() {
               spawnPoint={spawnPoint}
               boatSpawn={boatSpawn}
               portalPose={portalPose}
+              floorSamplerRef={floorSamplerRef}
               netRef={netRef}
             />
           </PhysicsWorld>

@@ -418,6 +418,176 @@ export function createC12PaverTexture(maxAnisotropy = 16): THREE.CanvasTexture {
   return tex;
 }
 
+export interface TerrainSplatTextures {
+  grass: THREE.Texture;
+  sand: THREE.Texture;
+  rock: THREE.Texture;
+  dispose: () => void;
+}
+
+function periodicValueNoise(x: number, y: number, period: number, seedOff: number): number {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const fx = x - xi;
+  const fy = y - yi;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const x0 = ((xi % period) + period) % period;
+  const y0 = ((yi % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+
+  const a = texHash(x0 + seedOff, y0 - seedOff);
+  const b = texHash(x1 + seedOff, y0 - seedOff);
+  const c = texHash(x0 + seedOff, y1 - seedOff);
+  const d = texHash(x1 + seedOff, y1 - seedOff);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+/**
+ * Builds 3 crisp, seamless 256x256 RGBA Dreamcast++ / PS2 procedural splat textures (`grass`, `sand`, `rock`).
+ * RGB stores crisp stylized-albedo variation; Alpha stores per-texel height `[0..255]` for razor-sharp height-splat cuts!
+ */
+export function createTerrainSplatTextures(maxAnisotropy = 16): TerrainSplatTextures {
+  if (typeof document === "undefined") {
+    const mkDummy = (r: number, g: number, b: number) => {
+      const dt = new THREE.DataTexture(new Uint8Array([r, g, b, 128]), 1, 1);
+      dt.wrapS = THREE.RepeatWrapping;
+      dt.wrapT = THREE.RepeatWrapping;
+      dt.colorSpace = THREE.NoColorSpace;
+      dt.needsUpdate = true;
+      return dt;
+    };
+    const grass = mkDummy(72, 138, 52);
+    const sand = mkDummy(222, 176, 108);
+    const rock = mkDummy(108, 114, 126);
+    return {
+      grass,
+      sand,
+      rock,
+      dispose: () => {
+        grass.dispose();
+        sand.dispose();
+        rock.dispose();
+      },
+    };
+  }
+
+  const S = 256;
+  const buildTex = (
+    fillPixel: (x: number, y: number, out: Uint8ClampedArray, idx: number) => void,
+  ): THREE.CanvasTexture => {
+    const c = document.createElement("canvas");
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext("2d")!;
+    const img = ctx.createImageData(S, S);
+    const data = img.data;
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        fillPixel(x, y, data, (y * S + x) * 4);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.colorSpace = THREE.NoColorSpace;
+    t.anisotropy = maxAnisotropy;
+    t.needsUpdate = true;
+    return t;
+  };
+
+  // 1. Crisp Clover & Meadow Turf Texture (RGBA: .a = clump height, lush emerald/olive without neon clipping)
+  const grass = buildTex((x, y, out, idx) => {
+    const u = x / S;
+    const v = y / S;
+    const clump = periodicValueNoise(u * 14, v * 14, 14, 11);
+    const tuft = periodicValueNoise(u * 42, v * 42, 42, 37);
+    const blade = texHash((x >> 1) & 127, (y >> 1) & 127);
+    const hVal = Math.max(0, Math.min(1, clump * 0.54 + tuft * 0.34 + blade * 0.12));
+    const q = Math.floor(hVal * 4.99) / 4.0;
+    const cloverTip = blade > 0.88 && clump > 0.56 ? 12 : 0;
+    out[idx] = Math.max(0, Math.min(255, 48 + q * 44 + cloverTip));
+    out[idx + 1] = Math.max(0, Math.min(255, 98 + q * 54 + cloverTip * 0.7));
+    out[idx + 2] = Math.max(0, Math.min(255, 36 + q * 26));
+    out[idx + 3] = Math.round(hVal * 255);
+  });
+
+  // 2. Crisp Organic Golden-Ochre Desert Sand Texture (RGBA: .a = drift height, zero parallel moire stripes!)
+  const sand = buildTex((x, y, out, idx) => {
+    const u = x / S;
+    const v = y / S;
+    const drift = periodicValueNoise(u * 10, v * 10, 10, 73);
+    const pocket = periodicValueNoise(u * 28, v * 20, 28, 131);
+    const grain = periodicValueNoise(u * 64, v * 64, 64, 197);
+    const speck = texHash(x & 255, y & 255);
+    const pebble = speck > 0.982 ? -18 : speck < 0.018 ? 14 : 0;
+    const hVal = Math.max(0, Math.min(1, drift * 0.52 + pocket * 0.33 + grain * 0.15));
+    const q = Math.floor(hVal * 5.99) / 5.0;
+    out[idx] = Math.max(0, Math.min(255, 174 + q * 38 + pebble));
+    out[idx + 1] = Math.max(0, Math.min(255, 132 + q * 34 + pebble * 0.85));
+    out[idx + 2] = Math.max(0, Math.min(255, 82 + q * 28 + pebble * 0.7));
+    out[idx + 3] = Math.round(hVal * 255);
+  });
+
+  // 3. Crisp Fractured Polygonal Rock & Chiseled Strata Texture (RGBA: .a = block relief height)
+  const rock = buildTex((x, y, out, idx) => {
+    const u = x / S;
+    const v = y / S;
+    const gx = u * 12;
+    const gy = v * 12;
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    let d1 = 99;
+    let d2 = 99;
+    let cellTone = 0.5;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = (((ix + ox) % 12) + 12) % 12;
+        const cy = (((iy + oy) % 12) + 12) % 12;
+        const jx = ix + ox + 0.18 + texHash(cx + 101, cy + 211) * 0.64;
+        const jy = iy + oy + 0.18 + texHash(cx + 307, cy + 401) * 0.64;
+        const dx = gx - jx;
+        const dy = (gy - jy) * 1.45;
+        const dist = Math.hypot(dx, dy);
+        if (dist < d1) {
+          d2 = d1;
+          d1 = dist;
+          cellTone = texHash(cx + 509, cy + 613);
+        } else if (dist < d2) {
+          d2 = dist;
+        }
+      }
+    }
+    const edgeDist = d2 - d1;
+    const crack = edgeDist < 0.085 ? 0.35 : 1.0;
+    const bevel = Math.min(1, edgeDist / 0.22);
+    const strataSeam = (y + Math.floor(periodicValueNoise(u * 8, v * 8, 8, 91) * 9)) % 32 < 2 ? 0.45 : 1.0;
+    const grit = (texHash(x & 255, y & 255) - 0.5) * 0.10;
+    const hVal = Math.max(0, Math.min(1, bevel * strataSeam * (0.45 + cellTone * 0.45) + grit));
+    const q = crack * strataSeam * (0.46 + (Math.floor(cellTone * 4.99) / 4.0) * 0.48) + grit;
+    const lum = Math.max(40, Math.min(206, 56 + q * 132));
+    out[idx] = lum;
+    out[idx + 1] = lum + 2;
+    out[idx + 2] = lum + 6;
+    out[idx + 3] = Math.round(hVal * 255);
+  });
+
+  return {
+    grass,
+    sand,
+    rock,
+    dispose: () => {
+      grass.dispose();
+      sand.dispose();
+      rock.dispose();
+    },
+  };
+}
+
 const GLSL_QUINTIC_NOISE_DERIV = /* glsl */ `
   vec2 hash2(vec2 p) {
     p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
@@ -509,13 +679,13 @@ const GLSL_QUINTIC_NOISE_DERIV = /* glsl */ `
 `;
 
 /**
- * Facepunch Rust x Dreamcast++ / PS2+HDR Analytical Terrain Shader:
- * - Lean 6-octave total evaluation (3.5x faster than 21-octave fBM soup, zero muddy grey speckle!)
- * - Silky-smooth sunlit Arid Alkali Playa & Golden Sand Sheet with subtle wind streaks & sage scrub
- * - Crisp stepped Rust-style terracotta sandstone & charcoal-slate granite cliff strata
- * - Classic Sega AM2 / PS2 warm-sun + saturated cerulean-sky shadow lighting & aerial perspective
+ * Facepunch Rust x Dreamcast++ / PS2 Crisp Triplanar Height-Splat (`trisplat`) Terrain Shader:
+ * - Zero vertical cliff smearing: steep rock faces sample crisp Triplanar (`ZY` / `XZ` / `XY`) blocks with height-winner axis selection
+ * - Zero 500m blurry biome mud: every biome edge (Beach, Turf, Desert Sand, Oasis, Cliff Rock, Alpine Snow) resolves via sharp height-splat cuts
+ * - Crisp 3-band ("Tri-Lit") Dreamcast/PS2 sunlit contrast with clear air and readable close-up & aerial texels
  */
-export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
+export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.ShaderMaterial {
+  const fallbackSplats = splats ?? createTerrainSplatTextures(4);
   return new THREE.ShaderMaterial({
     uniforms: {
       uSunDir: { value: SUN_DIRECTION.clone() },
@@ -523,13 +693,16 @@ export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
       uLakeLevel: { value: LAKE_WATER_LEVEL },
       uOasisLevel: { value: OASIS_WATER_LEVEL },
       uFogColor: { value: new THREE.Color("#c2def6") },
-      uFogNear: { value: 3200.0 },
-      uFogFar: { value: 11800.0 },
+      uFogNear: { value: 7200.0 },
+      uFogFar: { value: 15200.0 },
       uBrushPos: { value: new THREE.Vector3(0, -9999, 0) },
       uBrushRadius: { value: 24.0 },
       uBrushActive: { value: 0.0 },
       uC12GridActive: { value: 0.0 },
       uAridBlend: { value: 0.0 },
+      uGrassTex: { value: fallbackSplats.grass },
+      uSandTex: { value: fallbackSplats.sand },
+      uRockTex: { value: fallbackSplats.rock },
     },
     vertexShader: /* glsl */ `
       attribute float aRoad;
@@ -562,6 +735,9 @@ export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
       uniform float uBrushActive;
       uniform float uC12GridActive;
       uniform float uAridBlend;
+      uniform sampler2D uGrassTex;
+      uniform sampler2D uSandTex;
+      uniform sampler2D uRockTex;
 
       varying vec3 vWorldPos;
       varying vec3 vNormal;
@@ -569,6 +745,21 @@ export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
       varying vec4 vBiome;
 
       ${GLSL_QUINTIC_NOISE_DERIV}
+
+      // Sharp Height-Winner Triplanar Rock Sampler ("Tri-Slit" / Crisp Triplanar — zero 3-axis ghost blur, zero vertical cliff stretch!)
+      vec4 sampleTriplanarRockSharp(vec3 wp, vec3 n) {
+        vec3 an = pow(abs(n), vec3(12.0));
+        vec4 rx = texture2D(uRockTex, wp.zy * 0.042) * 0.62 + texture2D(uRockTex, wp.zy * 0.19) * 0.38;
+        vec4 ry = texture2D(uRockTex, wp.xz * 0.042) * 0.62 + texture2D(uRockTex, wp.xz * 0.19) * 0.38;
+        vec4 rz = texture2D(uRockTex, wp.xy * 0.042) * 0.62 + texture2D(uRockTex, wp.xy * 0.19) * 0.38;
+
+        // Modulate axis dominance by per-texel block height (.a) so seams snap cleanly along rock cracks
+        vec3 hw = an * (vec3(0.35) + vec3(rx.a, ry.a, rz.a));
+        float maxW = max(hw.x, max(hw.y, hw.z));
+        vec3 sharpW = max(hw - vec3(maxW * 0.72), vec3(0.0));
+        sharpW /= max(sharpW.x + sharpW.y + sharpW.z, 1e-5);
+        return rx * sharpW.x + ry * sharpW.y + rz * sharpW.z;
+      }
 
       void main() {
         vec3 macroN = normalize(vNormal);
@@ -579,194 +770,150 @@ export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
         float lakeW = clamp(vBiome.z, 0.0, 1.0);
         float snowW = clamp(vBiome.w, 0.0, 1.0);
 
-        // Nyquist band-limiting keeps close-up ground crisp & distant vistas clean without noise shimmer
-        vec2 fw = fwidth(vWorldPos.xz);
-        float pxSize = max(max(fw.x, fw.y), 1e-3);
-        float wMeso = 1.0 / (1.0 + pxSize * 0.06);
-        float wFine = 1.0 / (1.0 + pxSize * 0.34);
-
-        // Lean 6-octave budget (3 macro + 2 meso + 1 fine) -> zero muddy high-frequency noise soup!
-        vec3 nMacro = fbmd3(vWorldPos.xz * 0.0085);
-        vec3 nMeso  = fbmd2(vWorldPos.xz * 0.058 + 13.7);
-        vec3 nFine  = noised2(vWorldPos.xz * 0.34 - 7.3);
-
-        float macroSlope = 1.0 - clamp(macroN.y, 0.0, 1.0);
-        float cliffAmp = smoothstep(0.18, 0.46, macroSlope);
-        float aridFactor = clamp(max(desertW, uAridBlend), 0.0, 1.0);
-        float relOcean = vWorldPos.y - uWaterLevel;
-
-        // Broad geological Rust sandstone benches on arid mesas/canyons (zero uniform blinds on alpine granite!)
-        float aridStrataMask = aridFactor * (1.0 - smoothstep(135.0, 225.0, relOcean));
-        float strataCoord = vWorldPos.y * 0.036 + nMacro.x * 2.15 + nMeso.x * 0.48 * wMeso;
-        float strataFract = fract(strataCoord);
-        float strataStep = smoothstep(0.16, 0.78, strataFract);
-        float strataLedgeBump =
-          (1.0 - abs(strataFract - 0.46) * 2.0) * cliffAmp * aridStrataMask * 0.075 * wMeso;
-
-        // Subtle close-range wind-swept sand ripples on open desert (< 180m camera distance)
-        float windCoord = vWorldPos.x * 0.82 + vWorldPos.z * 0.57;
-        float wRipple = 1.0 / (1.0 + pxSize * 2.4);
-        float sandRippleGrad =
-          cos(windCoord * 2.1 + nMeso.x * 2.6) * desertW * (1.0 - oasisW) * (1.0 - cliffAmp) * wRipple * 0.038;
-
-        // Keep flat meadows & desert plains silky-clean; add natural fracture detail on steep crags
-        float plainCalm = mix(0.042, 0.24, cliffAmp);
-        vec2 detailGrad =
-          nMacro.yz * (0.045 + cliffAmp * 0.22) +
-          nMeso.yz  * plainCalm * wMeso +
-          nFine.yz  * (0.022 + cliffAmp * 0.10) * wFine +
-          macroN.xz * strataLedgeBump +
-          vec2(0.82, 0.57) * sandRippleGrad;
-
-        vec3 N = normalize(vec3(
-          macroN.x - detailGrad.x,
-          macroN.y,
-          macroN.z - detailGrad.y
-        ));
-
         float h = vWorldPos.y;
+        float relOcean = h - uWaterLevel;
+        float macroSlope = 1.0 - clamp(macroN.y, 0.0, 1.0);
+
+        // Dual-scale crisp Dreamcast++/PS2 splat detail (sharp close-up texels + crisp aerial patches, mipmap-filtered!)
+        vec4 grassNear = texture2D(uGrassTex, vWorldPos.xz * 0.135);
+        vec4 grassMacro = texture2D(uGrassTex, vWorldPos.xz * 0.0145 + vec2(0.37, 0.61));
+        vec4 grassTex = mix(grassNear, grassMacro, 0.36);
+
+        vec4 sandNear = texture2D(uSandTex, vWorldPos.xz * 0.125);
+        vec4 sandMacro = texture2D(uSandTex, vWorldPos.xz * 0.013 - vec2(0.23, 0.49));
+        vec4 sandTex = mix(sandNear, sandMacro, 0.34);
+
+        vec4 rockTex = sampleTriplanarRockSharp(vWorldPos, macroN);
+
+        // Low-cost 2-octave macro organic curve so splat edges meander naturally without blurring!
+        vec3 nMacro = fbmd2(vWorldPos.xz * 0.0065);
+
+        // Subtle crisp normal relief from rock facets on cliffs (flat plains stay clean & fast!)
+        float cliffMaskRaw = smoothstep(0.22, 0.34, macroSlope);
+        vec3 rockNormalPerturb = vec3(
+          (rockTex.a - 0.5) * macroN.z,
+          0.0,
+          -(rockTex.a - 0.5) * macroN.x
+        ) * cliffMaskRaw * 0.24;
+        vec3 N = normalize(macroN + rockNormalPerturb - vec3(nMacro.y, 0.0, nMacro.z) * 0.045);
         float slope = 1.0 - clamp(N.y, 0.0, 1.0);
-        float microTex = nFine.x * wFine;
 
-        // ── Facepunch Rust x Dreamcast++ / PS2 Bold Biome Palettes ──
-        vec3 coralShoalSand = vec3(0.82, 0.75, 0.56);
-        vec3 coastalBeachSand = mix(
-          vec3(0.91, 0.82, 0.62),
-          vec3(0.82, 0.72, 0.52),
-          clamp(nMeso.x * 0.45 + microTex * 0.18 + 0.5, 0.0, 1.0)
-        );
+        // ── Crisp Stylized Dreamcast++ / PS2 Material Swatches (Zero Overexposure, Zero Blur!) ──
+        vec3 coralShoalCol = sandTex.rgb * vec3(1.02, 0.98, 0.88);
+        vec3 beachSandCol = sandTex.rgb * vec3(1.10, 1.06, 0.96);
 
-        // Temperate Biome: Vibrant sunlit emerald-clover meadows + golden-straw bluff highlights
-        float lushVar = clamp(nMacro.x * 0.55 + nMeso.x * 0.32 + microTex * 0.14 + 0.5, 0.0, 1.0);
-        float sunBluff = smoothstep(0.05, 0.22, macroSlope) * clamp(nMacro.x + 0.38, 0.0, 1.0);
-        vec3 coastalMeadow = mix(vec3(0.17, 0.44, 0.17), vec3(0.35, 0.59, 0.22), lushVar);
-        coastalMeadow = mix(coastalMeadow, vec3(0.56, 0.59, 0.25), sunBluff * 0.52);
-        vec3 highlandMeadow = mix(vec3(0.22, 0.43, 0.19), vec3(0.45, 0.50, 0.25), lushVar);
-        vec3 alpineTundra = mix(vec3(0.34, 0.38, 0.27), vec3(0.49, 0.46, 0.34), lushVar);
+        // Rich Clover & Emerald Turf (coastal -> highland)
+        vec3 turfBase = grassTex.rgb * vec3(0.95, 1.00, 0.92);
+        vec3 highlandTurf = grassTex.rgb * vec3(1.06, 0.94, 0.84);
+        float highlandCut = smoothstep(0.46, 0.54, smoothstep(55.0, 120.0, relOcean) + (grassTex.a - 0.5) * 0.26);
+        vec3 meadowCol = mix(turfBase, highlandTurf, highlandCut);
 
-        // Arid Biome: Sun-baked Rust Alkali Salt-Playa + Warm Apricot-Gold Hardpack + Wind Streaks
-        float windStreak = 0.5 + 0.5 * sin((vWorldPos.x * -0.57 + vWorldPos.z * 0.82) * 0.022 + nMacro.x * 3.4 + nMeso.x * 0.9);
-        float playaPan = smoothstep(0.56, 0.88, 0.5 - nMacro.x * 0.65) * (1.0 - cliffAmp);
-        vec3 alkaliPlaya = vec3(0.93, 0.83, 0.63);
-        vec3 goldenSandSheet = mix(vec3(0.89, 0.69, 0.43), vec3(0.79, 0.55, 0.33), clamp(windStreak * 0.55 + (1.0 - lushVar) * 0.35, 0.0, 1.0));
-        vec3 islandAridCol = mix(goldenSandSheet, alkaliPlaya, playaPan * 0.65);
+        // Warm Golden-Ochre Desert Sand & Subtle Sun-Bleached Playa (zero blinding white blobs!)
+        vec3 goldenSand = sandTex.rgb * vec3(1.02, 0.96, 0.88);
+        vec3 playaSand = sandTex.rgb * vec3(1.12, 1.08, 0.98);
+        float playaCut = smoothstep(0.47, 0.53, (0.46 - nMacro.x * 0.72) + (sandTex.a - 0.5) * 0.24) * (1.0 - uAridBlend * 0.5);
+        vec3 desertCol = mix(goldenSand, playaSand, playaCut);
 
-        // Forever Road Mojave hardpack + subtle arid sagebrush scrub patches along biome fringes
-        vec3 mojaveHardpack = mix(vec3(0.84, 0.65, 0.43), vec3(0.71, 0.50, 0.33), clamp(windStreak * 0.5 + lushVar * 0.35, 0.0, 1.0));
-        vec3 desertSandCol = mix(islandAridCol, mojaveHardpack, uAridBlend * 0.72);
-        float borderScrubMask =
-          smoothstep(0.12, 0.45, desertW) *
-          (1.0 - smoothstep(0.62, 0.96, desertW * (1.0 - uAridBlend * 0.45))) *
-          smoothstep(0.60, 0.84, nMeso.x * 0.45 + microTex * 0.35 + 0.5) *
-          (1.0 - cliffAmp);
-        desertSandCol = mix(desertSandCol, vec3(0.45, 0.49, 0.26), borderScrubMask * 0.45);
+        // Crisp Triplanar Cliff Rock: Charcoal-Slate Alpine Granite (Island) vs Rust Terracotta Sandstone (Forever Road)
+        float rockLum = dot(rockTex.rgb, vec3(0.3333));
+        vec3 slateGranite = mix(vec3(0.22, 0.25, 0.31), vec3(0.52, 0.55, 0.61), clamp(rockLum * 1.45 - 0.22, 0.0, 1.0));
+        vec3 rustSandstone = mix(vec3(0.52, 0.23, 0.14), vec3(0.82, 0.48, 0.28), clamp(rockLum * 1.45 - 0.20, 0.0, 1.0));
+        vec3 cliffCol = mix(slateGranite, rustSandstone, uAridBlend);
 
-        // Stratified Cliffs: Bold Rust terracotta-red desert mesas vs natural craggy charcoal-slate alpine granite
-        float sandstoneTone = clamp(strataStep * 0.48 + lushVar * 0.52, 0.0, 1.0);
-        float graniteCrag = clamp((1.0 - abs(nMacro.x) * 1.35) * 0.48 + lushVar * 0.52, 0.0, 1.0);
-        vec3 rustSandstone = mix(vec3(0.58, 0.24, 0.14), vec3(0.85, 0.49, 0.29), sandstoneTone);
-        vec3 slateGranite = mix(vec3(0.22, 0.26, 0.33), vec3(0.46, 0.50, 0.57), graniteCrag);
-        vec3 cliffCol = mix(slateGranite, rustSandstone, aridStrataMask * 0.92);
-        vec3 screeCol = mix(vec3(0.38, 0.41, 0.45), vec3(0.74, 0.46, 0.28), aridStrataMask * 0.88);
+        // Crisp Oasis Turf & Travertine Spring Rim
+        vec3 oasisTurfCol = grassTex.rgb * vec3(0.88, 1.08, 0.94);
+        vec3 oasisSpringSand = sandTex.rgb * vec3(1.08, 1.03, 0.92);
 
-        // Artesian Oasis emerald palm-spring bank & warm travertine sand beach
-        vec3 oasisLush = mix(vec3(0.12, 0.45, 0.20), vec3(0.28, 0.58, 0.24), lushVar);
-        vec3 oasisShoreSand = vec3(0.86, 0.77, 0.56);
+        // Crisp Glacial Lake Shingle
+        vec3 lakeShingleCol = mix(vec3(0.38, 0.41, 0.44), vec3(0.58, 0.57, 0.53), clamp(rockLum * 1.35 - 0.12, 0.0, 1.0));
 
-        // Highland Lake glacial shingle
-        vec3 lakeShingle = mix(vec3(0.46, 0.48, 0.46), vec3(0.61, 0.58, 0.52), lushVar);
+        // Crisp Alpine Snowpack with Cerulean Shadow Contrast
+        float snowTexStep = smoothstep(0.38, 0.62, sandTex.a);
+        vec3 snowCol = mix(vec3(0.84, 0.90, 0.97), vec3(0.95, 0.97, 0.99), snowTexStep);
 
-        // Arctic Summit: Bright crisp snowpack + Dreamcast cerulean glacier tint
-        vec3 pureSnow = vec3(0.96, 0.98, 1.0);
-        vec3 glacierIce = vec3(0.62, 0.80, 0.95);
+        // ── SHARP HEIGHT-BLENDED SPLAT CUTS (trisplat — Zero Airbrushed Mud!) ──
+        vec3 col = meadowCol;
 
-        // 1. Base Elevation Progression
-        vec3 col = coastalMeadow;
-        col = mix(col, highlandMeadow, smoothstep(34.0, 118.0, relOcean));
-        col = mix(col, alpineTundra, smoothstep(128.0, 232.0, relOcean));
+        // 1. Emerald Meadow <-> Golden Desert Sand (crisp scalloped turf-to-sand cut!)
+        float desertScore = desertW + (sandTex.a - grassTex.a) * 0.26 + nMacro.x * 0.12;
+        float desertCut = smoothstep(0.48, 0.52, desertScore);
+        col = mix(col, desertCol, desertCut);
 
-        float beachBand = 1.0 - smoothstep(2.0, 10.2 + nMacro.x * 3.0, relOcean);
-        float beachFlat = 1.0 - smoothstep(0.18, 0.34, macroSlope);
-        col = mix(col, coastalBeachSand, beachBand * beachFlat * (1.0 - uAridBlend));
-        col = mix(col, coralShoalSand, (1.0 - smoothstep(-3.8, 0.4, relOcean)) * (1.0 - uAridBlend));
+        // 2. Coastal Beach Sand & Coral Shoal (crisp bluff turf edge!)
+        if (uAridBlend < 0.5) {
+          float beachBand = (1.0 - smoothstep(4.6, 7.6, relOcean + nMacro.x * 2.2)) * (1.0 - smoothstep(0.24, 0.30, macroSlope));
+          float beachCut = smoothstep(0.47, 0.53, beachBand + (sandTex.a - grassTex.a) * 0.25);
+          col = mix(col, beachSandCol, beachCut);
 
-        // 2. Flat Golden Desert / Mojave Basin Blend
-        col = mix(col, desertSandCol, smoothstep(0.05, 0.74, desertW));
+          float shoalCut = 1.0 - smoothstep(-0.35, 0.15, relOcean + (sandTex.a - 0.5) * 0.35);
+          col = mix(col, coralShoalCol, shoalCut);
+        }
 
-        // 3. Artesian Oasis Fertile Sanctuary & Drive-In Sandy Spring Beach
-        if (oasisW > 0.01) {
+        // 3. Artesian Oasis: Crisp Botanical Turf Edge & Crisp Sandy Spring Shore
+        if (oasisW > 0.02) {
+          float oasisTurfCut = smoothstep(0.47, 0.53, oasisW + (grassTex.a - sandTex.a) * 0.26);
           float relOasis = h - uOasisLevel;
-          float springBedBlend = 1.0 - smoothstep(-0.3, 2.2, relOasis);
-          float gentleBank = 1.0 - smoothstep(0.18, 0.34, macroSlope);
-          vec3 oasisBankCol = mix(desertSandCol, oasisLush, gentleBank);
-          vec3 oasisSurface = mix(oasisBankCol, oasisShoreSand, springBedBlend);
-          col = mix(col, oasisSurface, smoothstep(0.05, 0.62, oasisW));
+          float springBeachCut = 1.0 - smoothstep(1.1, 1.6, relOasis + (sandTex.a - 0.5) * 0.45);
+          vec3 oasisCombined = mix(oasisTurfCol, oasisSpringSand, springBeachCut);
+          col = mix(col, oasisCombined, oasisTurfCut);
         }
 
-        // 4. Perched Highland Lake Shingle & Sub-Alpine Meadow Blend
-        if (lakeW > 0.01) {
+        // 4. Perched Highland Lake: Crisp Glacial Shingle Rim
+        if (lakeW > 0.02) {
           float relLake = h - uLakeLevel;
-          float shingleBand = 1.0 - smoothstep(-1.0, 5.2, relLake);
-          vec3 lakeSurface = mix(mix(coastalMeadow, highlandMeadow, 0.4), lakeShingle, shingleBand);
-          col = mix(col, lakeSurface, smoothstep(0.08, 0.65, lakeW));
+          float shingleBand = 1.0 - smoothstep(2.2, 3.4, relLake + (rockTex.a - 0.5) * 0.8);
+          float shingleCut = smoothstep(0.46, 0.54, lakeW * shingleBand + (rockTex.a - grassTex.a) * 0.22);
+          col = mix(col, lakeShingleCol, shingleCut);
         }
 
-        // 5. Talus Scree & Stepped Cliffs (Slope-Driven — leaves flat plains 100% clean!)
-        float screeBlend = smoothstep(0.21, 0.36, slope);
-        float cliffBlend = smoothstep(0.33, 0.50, slope);
-        col = mix(col, screeCol, screeBlend * 0.72);
-        col = mix(col, cliffCol, cliffBlend);
+        // 5. Steep Triplanar Cliff Rock Outcrops (snap cleanly out of grass/sand along rock fractures!)
+        float rockScore = smoothstep(0.21, 0.35, slope + (rockTex.a - 0.5) * 0.15);
+        float rockCut = smoothstep(0.46, 0.54, rockScore);
+        col = mix(col, cliffCol, rockCut);
 
-        // 6. High-Altitude Snowy Section (sheer dark slate granite horns pierce cleanly through!)
-        if (snowW > 0.005) {
-          float snowRetention = snowW + nMacro.x * 0.15 + nMeso.x * 0.07 - macroSlope * 1.24;
-          float snowCover = smoothstep(0.16, 0.50, snowRetention);
-          float iceTint = smoothstep(0.20, 0.44, macroSlope) * (0.5 - 0.5 * nMeso.x);
-          vec3 snowSurface = mix(pureSnow, glacierIce, clamp(iceTint * 0.56, 0.0, 0.56));
-          col = mix(col, snowSurface, snowCover);
+        // 6. High-Altitude Alpine Snowpack (razor-sharp white snowdrifts vs dark slate granite!)
+        if (snowW > 0.01) {
+          float snowScore = snowW + (sandTex.a - rockTex.a) * 0.22 + nMacro.x * 0.12 - macroSlope * 1.16;
+          float snowCut = smoothstep(0.33, 0.37, snowScore);
+          col = mix(col, snowCol, snowCut);
         } else {
           snowW = 0.0;
         }
 
-        // 7. Capillary Wet Shoreline Darkening & Gloss
-        float wetOcean = (1.0 - uAridBlend) * (1.0 - smoothstep(-0.3, 2.0, abs(relOcean - 0.35)));
-        float wetLake = lakeW * (1.0 - smoothstep(-0.2, 1.7, abs((h - uLakeLevel) - 0.3)));
-        float wetOasis = oasisW * (1.0 - smoothstep(-0.2, 1.4, abs((h - uOasisLevel) - 0.25)));
+        // 7. Crisp Wet Shoreline Band right at the water's edge
+        float wetOcean = (1.0 - uAridBlend) * (1.0 - smoothstep(0.55, 0.85, abs(relOcean - 0.25)));
+        float wetLake = lakeW * (1.0 - smoothstep(0.45, 0.75, abs((h - uLakeLevel) - 0.2)));
+        float wetOasis = oasisW * (1.0 - smoothstep(0.40, 0.65, abs((h - uOasisLevel) - 0.2)));
         float wetness = clamp(max(wetOcean, max(wetLake, wetOasis)), 0.0, 1.0);
-        col *= mix(1.0, 0.66, wetness);
+        col *= mix(1.0, 0.72, wetness);
 
-        // 8. Clean Compacted Aggregate Road Shoulder Blend
-        if (vRoad > 0.25) {
-          vec3 vergeGravel = mix(vec3(0.56, 0.52, 0.45), vec3(0.76, 0.62, 0.44), desertW) + microTex * 0.04;
-          col = mix(col, vergeGravel, smoothstep(0.35, 0.92, vRoad) * 0.58);
+        // 8. Tight Compacted Gravel Shoulder Strip right beside Road Ribbon
+        if (vRoad > 0.45) {
+          vec3 vergeGravel = mix(vec3(0.50, 0.47, 0.43), vec3(0.68, 0.56, 0.42), desertCut) * (0.84 + rockLum * 0.32);
+          float roadVergeCut = smoothstep(0.64, 0.74, vRoad + (rockTex.a - 0.5) * 0.18);
+          col = mix(col, vergeGravel, roadVergeCut * 0.75);
         }
 
-        // ── Dreamcast++ / PS2+HDR Lighting: Golden Sun + Saturated Cerulean Sky Shadows + Warm Bounce ──
+        // ── Calibrated Dreamcast++ / PS2 3-Band ("Tri-Lit") Sun & Cerulean Shadow Lighting (Zero Clipping!) ──
         vec3 V = normalize(cameraPosition - vWorldPos);
         float rawNdl = dot(N, uSunDir);
         float ndl = max(rawNdl, 0.0);
-        // Subtle Dreamcast/PS2 half-Lambert wrap lift keeps sunlit dunes & meadows luminous without harsh black crush
-        float halfWrap = clamp(rawNdl * 0.65 + 0.35, 0.0, 1.0);
-        float diffuseKey = mix(ndl, halfWrap * halfWrap, 0.22 + snowW * 0.14 + desertW * 0.10);
 
-        float cavityAo = clamp(0.88 + 0.12 * (nMeso.x * 0.6 + 0.5), 0.78, 1.04);
-        vec3 sunIrradiance = vec3(1.10, 0.98, 0.84) * diffuseKey;
-        vec3 skyShadowTint = mix(vec3(0.22, 0.29, 0.42), vec3(0.36, 0.50, 0.68), N.y * 0.5 + 0.5);
-        skyShadowTint = mix(skyShadowTint, vec3(0.40, 0.58, 0.82), snowW * 0.42);
-        vec3 skyIrradiance = skyShadowTint * cavityAo;
-        vec3 bounceLight = mix(vec3(0.05, 0.07, 0.05), vec3(0.15, 0.10, 0.05), desertW) * max(-N.y * 0.5 + 0.5, 0.0);
+        float bandShadow = smoothstep(-0.02, 0.08, rawNdl);
+        float bandBright = smoothstep(0.36, 0.50, rawNdl);
+        float triLitKey = bandShadow * 0.38 + bandBright * 0.18 + ndl * 0.22;
+
+        vec3 sunIrradiance = vec3(0.96, 0.88, 0.76) * triLitKey;
+        vec3 skyShadowTint = mix(vec3(0.22, 0.30, 0.44), vec3(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+        skyShadowTint = mix(skyShadowTint, vec3(0.36, 0.50, 0.72), snowW * 0.35);
+        vec3 bounceLight = mix(vec3(0.03, 0.04, 0.03), vec3(0.07, 0.05, 0.02), desertCut) * max(-N.y * 0.5 + 0.5, 0.0);
 
         vec3 H = normalize(uSunDir + V);
-        float specPow = mix(24.0, 92.0, wetness);
-        float specStrength = wetness * 0.45 + snowW * 0.18 + desertW * 0.06;
-        float spec = pow(max(dot(N, H), 0.0), specPow) * specStrength * ndl;
+        float spec = pow(max(dot(N, H), 0.0), mix(28.0, 96.0, wetness)) * (wetness * 0.42 + snowW * 0.14) * bandShadow;
 
-        // Crisp PS2/SoTC grazing sunlight rim on ridges & sandy horizons
-        float sunHorizonRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.5) * max(dot(V, -uSunDir) * 0.5 + 0.5, 0.0) * ndl * 0.12;
-
-        vec3 lit =
-          col * (skyIrradiance + sunIrradiance + bounceLight) +
-          vec3(1.0, 0.96, 0.86) * (spec + sunHorizonRim);
+        vec3 lit = col * (skyShadowTint + sunIrradiance + bounceLight) + vec3(1.0, 0.97, 0.88) * spec;
+        // Soft highlight shoulder roll-off so sunlit sand & snow preserve crisp micro-texel detail
+        lit = lit / (vec3(1.0) + max(vec3(0.0), lit - vec3(0.74)) * 0.55);
 
         // Interactive C12 lattice & sculpt brush overlays
         if (uC12GridActive > 0.5) {
@@ -775,16 +922,17 @@ export function createFlatTerrainMaterial(): THREE.ShaderMaterial {
             vec2 g = abs(fract(vWorldPos.xz / 3.0 - 0.5) - 0.5) / fwidth(vWorldPos.xz / 3.0);
             float line = 1.0 - min(min(g.x, g.y), 1.0);
             float fade = 1.0 - clamp(distToCursor / 54.0, 0.0, 1.0);
-            lit = mix(lit, vec3(0.22, 0.78, 0.98), line * fade * 0.55);
+            lit = mix(lit, vec3(0.22, 0.78, 0.98), line * fade * 0.65);
           }
         }
 
         if (uBrushActive > 0.5) {
           float bd = length(vWorldPos.xz - uBrushPos.xz);
-          float ring = 1.0 - smoothstep(0.0, 1.2, abs(bd - uBrushRadius));
-          lit = mix(lit, vec3(0.98, 0.68, 0.12), ring * 0.92);
+          float ring = 1.0 - smoothstep(0.0, 1.0, abs(bd - uBrushRadius));
+          lit = mix(lit, vec3(0.98, 0.68, 0.12), ring * 0.95);
         }
 
+        // Far-horizon aerial perspective only (never hazes or blurs the active island/desert!)
         float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
         lit = mix(lit, uFogColor, fogF * fogF);
 
@@ -945,24 +1093,26 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         vec3 H = normalize(uSunDir + V);
         float spec = pow(max(dot(N, H), 0.0), 220.0) * 2.2 + pow(max(dot(N, H), 0.0), 36.0) * 0.18;
 
-        vec3 col = mix(refractedBody, skyRefl, clamp(fresnel * 0.86, 0.0, 0.90)) + vec3(1.0, 0.96, 0.86) * spec;
+        vec3 col = mix(refractedBody, skyRefl, clamp(fresnel * 0.78, 0.0, 0.84)) + vec3(1.0, 0.97, 0.88) * spec;
 
-        float foamNoise = r1.x * 0.5 + 0.5;
-        float surfWave = 0.5 + 0.5 * sin(d * 4.2 - uTime * 2.6 + r1.x * 2.2);
-        float shoreBand = (1.0 - smoothstep(0.0, 2.2, d)) * smoothstep(0.42, 0.88, surfWave + (1.0 - d * 0.45) * 0.55);
-        float crestFoam = smoothstep(0.82, 0.64, vJacobian) * smoothstep(0.3, 0.75, foamNoise);
-        float foam = clamp(max(shoreBand * 0.78, crestFoam * 0.85), 0.0, 1.0);
+        // Crisp Dreamcast++ / Wind-Waker style stepped shoreline surf rings (zero blurry cloud stripes across open sea!)
+        float surfWave = 0.5 + 0.5 * sin(d * 4.8 - uTime * 2.8 + r1.x * 1.8);
+        float shoreProx = 1.0 - smoothstep(0.0, 2.4, d);
+        float surfScore = shoreProx * (surfWave * 0.65 + (1.0 - clamp(d / 2.4, 0.0, 1.0)) * 0.55);
+        float shoreFoam = smoothstep(0.56, 0.62, surfScore);
+        float whitecapGlint = smoothstep(0.76, 0.72, vJacobian) * smoothstep(0.62, 0.68, r1.x * 0.5 + 0.5) * (1.0 - smoothstep(1800.0, 4200.0, camDist));
+        float foam = clamp(max(shoreFoam * 0.92, whitecapGlint * 0.55), 0.0, 1.0);
 
-        col = mix(col, vec3(0.95, 0.98, 1.0), foam);
+        col = mix(col, vec3(0.97, 0.99, 1.0), foam);
 
-        float alpha = clamp(1.0 - transmittance.g * 0.62 + fresnel * 0.45 + foam * 0.85, 0.34, 0.98);
-        alpha *= smoothstep(0.0, 0.22, d + 0.05);
+        float alpha = clamp(1.0 - transmittance.g * 0.58 + fresnel * 0.44 + foam * 0.90, 0.38, 0.98);
+        alpha *= smoothstep(0.0, 0.16, d + 0.04);
 
         float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
         float radialDist = length(vWorldPos.xz);
-        float horizonMelt = smoothstep(6800.0, 12200.0, radialDist);
+        float horizonMelt = smoothstep(8200.0, 12800.0, radialDist);
         col = mix(col, uFogColor, clamp(max(fogF * fogF, horizonMelt), 0.0, 1.0));
-        alpha = mix(alpha, 1.0, horizonMelt) * (1.0 - smoothstep(11800.0, 14100.0, radialDist));
+        alpha = mix(alpha, 1.0, horizonMelt) * (1.0 - smoothstep(12200.0, 14200.0, radialDist));
 
         gl_FragColor = vec4(col, alpha);
       }
@@ -1066,11 +1216,12 @@ export function createInlandWaterMaterial(style: "lake" | "oasis"): THREE.Shader
 
         vec3 col = mix(bodyCol, skyRefl, clamp(fresnel * 0.85, 0.0, 0.88)) + vec3(1.0, 0.97, 0.88) * spec;
 
-        float shoreRipple = (1.0 - smoothstep(0.0, 0.85, d)) * smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(d * 8.0 - uTime * 2.1 + r1.x * 2.0));
-        col = mix(col, vec3(0.92, 0.97, 0.99), shoreRipple * 0.48);
+        float shoreWave = 0.5 + 0.5 * sin(d * 8.5 - uTime * 2.2 + r1.x * 1.6);
+        float shoreRipple = smoothstep(0.58, 0.64, (1.0 - smoothstep(0.0, 0.95, d)) * (shoreWave * 0.6 + 0.45));
+        col = mix(col, vec3(0.96, 0.99, 1.0), shoreRipple * 0.82);
 
-        float alpha = clamp(1.0 - transmittance.g * 0.58 + fresnel * 0.48 + shoreRipple * 0.4, 0.36, 0.97);
-        alpha *= smoothstep(0.0, 0.18, d + 0.02);
+        float alpha = clamp(1.0 - transmittance.g * 0.55 + fresnel * 0.45 + shoreRipple * 0.65, 0.42, 0.98);
+        alpha *= smoothstep(0.0, 0.12, d + 0.02);
 
         float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
         col = mix(col, uFogColor, fogF * fogF);

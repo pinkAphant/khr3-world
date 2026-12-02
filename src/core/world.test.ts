@@ -467,3 +467,87 @@ test("Terrain generator performance & LRU chunk memoization rebuild localized sc
     `Expected localized LRU-cached sculpt rebuild < 65ms, took ${sculptMs.toFixed(1)}ms`,
   );
 });
+
+test("Camera guard enforces strict ground, ocean, perched lake/oasis, sightline, and planetoid shell clearance", async () => {
+  const {
+    clampCameraOutsidePlanetoids,
+    clampOrbitCameraAndTarget,
+    evaluateSafePlanarCameraFloor,
+  } = await import("./cameraGuard");
+  const { createFlatTerrainMaterial, createTerrainSplatTextures } = await import(
+    "../shaders/dcps2Terrain"
+  );
+
+  const island = buildKolmogorovWorld("K7M9P2QR", "island", []);
+  const specs = getPlanetoidSpecs("K7M9P2QR");
+
+  // 1. Over deep ocean (x = 2700, z = 0 where seabed < -15m), floor must respect WATER_LEVEL (0m) + clearance
+  const oceanFloor = evaluateSafePlanarCameraFloor(
+    "island",
+    2700,
+    0,
+    island.sampleSeabedOrGround,
+    2.4,
+  );
+  assert.ok(Math.abs(oceanFloor - (WATER_LEVEL + 2.4)) < 1e-4);
+
+  // 2. Over perched Highland Lake (-880, +360) and Artesian Oasis (+920, +540), floor respects water levels
+  const lakeFloor = evaluateSafePlanarCameraFloor(
+    "island",
+    -880,
+    360,
+    island.sampleSeabedOrGround,
+    2.0,
+  );
+  assert.ok(lakeFloor >= LAKE_WATER_LEVEL + 2.0);
+
+  const oasisFloor = evaluateSafePlanarCameraFloor(
+    "island",
+    920,
+    540,
+    island.sampleSeabedOrGround,
+    2.0,
+  );
+  assert.ok(oasisFloor >= OASIS_WATER_LEVEL + 2.0);
+
+  // 3. OrbitControls underground drag attempt on steep 450m mountain & desert gets clamped cleanly above ground
+  const summitGround = island.sampleSeabedOrGround(-340, -690);
+  const camPos = new THREE.Vector3(-340, -50, -690);
+  const target = new THREE.Vector3(-280, -120, -620);
+  const changed = clampOrbitCameraAndTarget(
+    "island",
+    0,
+    camPos,
+    target,
+    island.sampleSeabedOrGround,
+    [],
+  );
+  assert.equal(changed, true);
+  assert.ok(
+    target.y >= island.sampleSeabedOrGround(target.x, target.z) + 0.54,
+    `Orbit target went underground: ${target.y} vs ${island.sampleSeabedOrGround(target.x, target.z)}`,
+  );
+  assert.ok(
+    camPos.y >= summitGround + 2.39,
+    `Orbit camera went underground on summit: ${camPos.y} vs ${summitGround}`,
+  );
+
+  // 4. Planetoid interior camera point is pushed cleanly outside planet surface & ocean shell
+  const insidePlanet = specs[0].center.clone().add(new THREE.Vector3(10, 5, -8));
+  const planetClamped = clampCameraOutsidePlanetoids(insidePlanet, specs, 2.2);
+  assert.equal(planetClamped, true);
+  assert.ok(
+    insidePlanet.distanceTo(specs[0].center) >= specs[0].oceanRadiusM + 2.2 - 1e-3,
+    "Planet camera failed to clamp outside ocean shell",
+  );
+
+  // 5. Crisp trisplat material & textures instantiate and dispose cleanly in headless/Node test env
+  const splats = createTerrainSplatTextures(4);
+  const mat = createFlatTerrainMaterial(splats);
+  assert.equal(mat.uniforms.uGrassTex.value, splats.grass);
+  assert.equal(mat.uniforms.uSandTex.value, splats.sand);
+  assert.equal(mat.uniforms.uRockTex.value, splats.rock);
+  mat.dispose();
+  splats.dispose();
+});
+
