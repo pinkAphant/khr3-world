@@ -523,7 +523,7 @@ export function buildIslandRingNetwork(
     const divSmp = ringRoad.at(sDiv);
     const endX = 1205;
     const endZ = 635;
-    const endY = Math.max(29.2, evalWildHeight(endX, endZ) + 0.5);
+    const endY = Math.max(25.4, evalWildHeight(endX, endZ) + 0.35);
     const dx = endX - divSmp.pos[0];
     const dz = endZ - divSmp.pos[2];
     const chord = Math.hypot(dx, dz);
@@ -1194,15 +1194,15 @@ export function buildNetworkRibbonGeometry(branches: readonly RoadBranchBuilt[])
 
       const skirtL = fullSkirt * tuckLeft;
       const skirtR = fullSkirt * tuckRight;
-      const skirtYL = -0.16 * tuckLeft + 0.055 * (1 - tuckLeft);
-      const skirtYR = -0.16 * tuckRight + 0.055 * (1 - tuckRight);
+      const skirtYL = -0.18 * tuckLeft + 0.085 * (1 - tuckLeft);
+      const skirtYR = -0.18 * tuckRight + 0.085 * (1 - tuckRight);
 
       const latOffsets = [hw + skirtL, hw, 0, -hw, -(hw + skirtR)];
       const yOffsets = [
         skirtYL + layerLift,
-        0.055 + layerLift,
-        0.09 + layerLift,
-        0.055 + layerLift,
+        0.085 + layerLift,
+        0.125 + layerLift,
+        0.085 + layerLift,
         skirtYR + layerLift,
       ];
 
@@ -1327,7 +1327,7 @@ export function buildSplitGoreGeometry(gores: readonly RoadSplitGoreSpec[]): THR
 
       // Taper first row cleanly to a narrow ~6cm rounded nose so no triangle is zero-area and normals are 100% +Y!
       const apexBlend = wedgeRows.length === 0 ? 0.08 : 1.0;
-      const yLift = 0.098;
+      const yLift = 0.132;
       wedgeRows.push({
         lx: mx + (edgeLx - mx) * apexBlend,
         ly: 0.5 * (sL.y + sR.y) + yLift,

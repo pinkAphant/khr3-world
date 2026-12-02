@@ -129,11 +129,11 @@ function AtmosphericSkyDome() {
 
   useEffect(() => {
     if (mode === "highway") {
-      skyMat.uniforms.uHorizonColor.value.set("#cfe2f5");
-      skyMat.uniforms.uZenithColor.value.set("#1854a2");
+      skyMat.uniforms.uHorizonColor.value.set("#d4e6f7");
+      skyMat.uniforms.uZenithColor.value.set("#1550a6");
     } else {
-      skyMat.uniforms.uHorizonColor.value.set("#bdd6ec");
-      skyMat.uniforms.uZenithColor.value.set("#235c9c");
+      skyMat.uniforms.uHorizonColor.value.set("#c2def6");
+      skyMat.uniforms.uZenithColor.value.set("#1954a6");
     }
   }, [mode, skyMat]);
 
@@ -176,8 +176,8 @@ function SceneAtmosphere() {
       mode === "planet"
         ? "#03060e"
         : mode === "highway"
-          ? "#cfe2f5"
-          : "#bdd6ec";
+          ? "#d4e6f7"
+          : "#c2def6";
     scene.background = new THREE.Color(bgHex);
     scene.fog =
       mode === "planet"
@@ -385,16 +385,16 @@ export function App() {
           <CustomGravityBridge />
           <TopologyCameraFramer orbitRef={orbitRef} />
 
-          {/* Crisp Golden Cross-Sun Key Light + Cool Rayleigh Sky/Ground Hemisphere Fill */}
-          <hemisphereLight args={["#cde5fa", "#463d31", 0.76]} />
+          {/* Crisp Dreamcast++ / PS2 Golden Key Sun + Cerulean Sky Hemisphere Fill */}
+          <hemisphereLight args={["#cce4fc", "#594836", 0.80]} />
           <directionalLight
             position={[
               SUN_DIRECTION.x * 2600,
               SUN_DIRECTION.y * 2600,
               SUN_DIRECTION.z * 2600,
             ]}
-            intensity={1.58}
-            color="#fff4de"
+            intensity={1.62}
+            color="#fff2d6"
             castShadow={!IS_SOFTWARE_GL}
             shadow-mapSize={[2048, 2048]}
             shadow-camera-left={-1800}

@@ -291,7 +291,7 @@ export function TerrainSystem({
     const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
     const isIsland = mode === "island";
     const halfSpan = isIsland ? 14500 : 3200;
-    const segs = isIsland ? 256 : 220;
+    const segs = isIsland ? 112 : 96;
     const focusX = mode === "c12" ? -160 : 0;
     const focusZ = mode === "c12" ? -160 : 0;
     const g = new THREE.PlaneGeometry(halfSpan * 2, halfSpan * 2, segs, segs);
@@ -404,7 +404,7 @@ export function TerrainSystem({
     );
   }, [exportGlbNonce, mode, seed, built.chunks, networkRoadGeo]);
 
-  const fogHex = mode === "highway" ? "#cfe2f5" : "#bdd6ec";
+  const fogHex = mode === "highway" ? "#d4e6f7" : "#c2def6";
 
   useEffect(() => {
     const activeRadius =

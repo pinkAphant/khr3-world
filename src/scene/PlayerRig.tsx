@@ -624,6 +624,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
 
           {driveMode === "car" && (
             <MountedMathCar
+              key={`car-${mode}-${seed}-${localSpawn[0].toFixed(1)}-${localSpawn[2].toFixed(1)}`}
               position={localSpawn}
               vehicleRef={vehicleRef}
               jointsRef={jointsRef}
@@ -654,6 +655,7 @@ export function PlayerRig({ spawnPoint, boatSpawn, portalPose, netRef }: PlayerR
 
           {driveMode === "foot" && (
             <Ecctrl
+              key={`foot-${mode}-${seed}-${localSpawn[0].toFixed(1)}-${localSpawn[2].toFixed(1)}`}
               ref={ecctrlRef}
               position={localSpawn}
               enableCustomGravity

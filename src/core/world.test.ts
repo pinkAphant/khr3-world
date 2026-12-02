@@ -17,7 +17,7 @@ import { buildNetworkRibbonGeometry, buildSplitGoreGeometry } from "./roadNetwor
 import { buildPlanetoidMesh, getPlanetoidSpecs } from "./planetoids";
 import { evaluateTrochoidalWave, sampleSubmersionDepth } from "./water";
 
-test("4,500m island is deterministic, high-resolution (~596k verts), and C1-continuous across chunk seams", () => {
+test("4,500m island is deterministic, lean (~150k verts / ~295k tris), and C1-continuous across chunk seams", () => {
   const w1 = buildKolmogorovWorld("K7M9P2QR", "island", []);
   const w2 = buildKolmogorovWorld("K7M9P2QR", "island", []);
 
@@ -25,6 +25,13 @@ test("4,500m island is deterministic, high-resolution (~596k verts), and C1-cont
   assert.equal(w1.worldSpanX, 5600);
   assert.equal(w1.worldSpanZ, 5600);
   assert.deepEqual(w1.chunks[5].heights, w2.chunks[5].heights);
+
+  // Lean Dreamcast++/PS2 geometry budget: <= 165k vertices across the entire 5.6km x 5.6km island grid (zero 1.2M-tri bloat!)
+  const totalIslandVerts = w1.chunks.reduce((sum, c) => sum + c.heights.length, 0);
+  assert.ok(
+    totalIslandVerts <= 165000,
+    `Expected lean Dreamcast++/PS2 vertex budget <= 165,000, got ${totalIslandVerts}`,
+  );
 
   // Zero placeholder trees, boulders, or unsolicited structures on the island
   assert.equal(w1.trees.length, 0);
@@ -84,7 +91,7 @@ test("4,500m island contains ~4.5km landmass, towering snowy mountain, watertigh
     );
   }
 
-  // 4. Artesian Desert Oasis at (+920, +540) is submerged below +16.5m AND sealed 360 deg by > +24m golden dunes
+  // 4. Artesian Desert Oasis at (+920, +540) is submerged below +16.5m AND sealed 360 deg by > +23.5m desert plain
   const oasisCenterBed = island.sampleSeabedOrGround(920, 540);
   assert.ok(
     oasisCenterBed < OASIS_WATER_LEVEL - 6.0,
@@ -98,6 +105,30 @@ test("4,500m island contains ~4.5km landmass, towering snowy mountain, watertigh
     assert.ok(
       duneRimH > OASIS_WATER_LEVEL + 7.0,
       `Oasis dune rim leak at ${deg} deg: ${duneRimH}m <= ${OASIS_WATER_LEVEL + 7.0}m`,
+    );
+  }
+
+  // 5. SE Desert Playa & Sand Sheet is flat, welcoming, and high-speed driveable (zero punishing waffle-iron dunes!)
+  const desertProbeGrid: Array<[number, number]> = [
+    [620, 480],
+    [680, 780],
+    [920, 880],
+    [1180, 420],
+    [1220, 740],
+    [760, 260],
+  ];
+  for (const [px, pz] of desertProbeGrid) {
+    const h0 = island.sampleSeabedOrGround(px, pz);
+    const hx = island.sampleSeabedOrGround(px + 12, pz);
+    const hz = island.sampleSeabedOrGround(px, pz + 12);
+    const slope = Math.hypot(hx - h0, hz - h0) / 12.0;
+    assert.ok(
+      h0 > 20.0 && h0 < 34.0,
+      `Expected flat arid desert basin elevation in [20m..34m] at (${px},${pz}), got ${h0.toFixed(2)}m`,
+    );
+    assert.ok(
+      slope < 0.06,
+      `Desert at (${px},${pz}) is too steep/bumpy for joyful driving: slope=${(slope * 100).toFixed(1)}% >= 6.0%`,
     );
   }
 });
@@ -412,14 +443,14 @@ test("Forever Road generator builds G1-continuous Real Splits, red-rock median p
   goreGeo.dispose();
 });
 
-test("Terrain generator performance & LRU chunk memoization rebuild localized sculpts in <120ms", () => {
+test("Terrain generator performance & LRU chunk memoization rebuild localized sculpts in <60ms", () => {
   const t0 = performance.now();
   const cold = buildKolmogorovWorld("SPATIAL9", "island", []);
   const coldMs = performance.now() - t0;
   assert.equal(cold.chunks.length, 16);
   assert.ok(
-    coldMs < 1250,
-    `Expected cold 600k-vertex Island + Ring Road + Splits build < 1250ms, took ${coldMs.toFixed(1)}ms`,
+    coldMs < 450,
+    `Expected cold 150k-vertex Island + Ring Road + Splits build < 450ms, took ${coldMs.toFixed(1)}ms`,
   );
 
   const t1 = performance.now();
@@ -432,7 +463,7 @@ test("Terrain generator performance & LRU chunk memoization rebuild localized sc
     "Sculpt operation must raise target coordinates",
   );
   assert.ok(
-    sculptMs < 140,
-    `Expected localized LRU-cached sculpt rebuild < 140ms, took ${sculptMs.toFixed(1)}ms`,
+    sculptMs < 65,
+    `Expected localized LRU-cached sculpt rebuild < 65ms, took ${sculptMs.toFixed(1)}ms`,
   );
 });

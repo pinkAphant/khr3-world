@@ -41,12 +41,12 @@ import {
 export type { RoadSamplePoint, RoadSignInstance, RoadSplitGoreSpec } from "./roadNetwork";
 
 export const CHUNK_SIZE = 320;
-export const CHUNK_SEGMENTS = 128;
+export const CHUNK_SEGMENTS = 64; // 5.0m exact SI grid step (4x leaner, 4,225 verts / 8,192 tris per chunk)
 export const CHUNK_VERTS = CHUNK_SEGMENTS + 1;
 
 export const ISLAND_DIAMETER = 4500;
 export const ISLAND_CHUNK_SIZE = 1400; // 4x4 grid = 5,600m span enclosing the 4,500m island + shelf
-export const ISLAND_CHUNK_SEGMENTS = 192; // 193x193x16 = 595,984 verts (~1.18M smooth analytical tris)
+export const ISLAND_CHUNK_SEGMENTS = 96; // 97x97x16 = 150,544 verts (~295k purposeful Dreamcast++/PS2 tris, 4x leaner!)
 
 export const WATER_LEVEL = 0.0;
 export const LAKE_WATER_LEVEL = 76.0;
@@ -95,13 +95,13 @@ export const ISLAND_CAMERA_PRESETS: Record<
   },
   desert: {
     label: "Desert",
-    pos: [1780, 310, 1320],
-    target: [860, 36, 500],
+    pos: [1685, 178, 1195],
+    target: [890, 25, 515],
   },
   oasis: {
     label: "Oasis",
-    pos: [1220, 172, 865],
-    target: [920, 16, 540],
+    pos: [1220, 155, 860],
+    target: [920, 17, 540],
   },
 };
 
@@ -534,23 +534,23 @@ function evaluateIslandGeologyFast(
     return out;
   }
 
-  const beachEase = smoothstep(0, 135, distInland);
-  const inlandEase = smoothstep(55, 620, distInland);
-  const valleyCarve = fbmC2(sDetail + 59, x * 0.0019, z * 0.0019, 3, 0.5);
+  const beachEase = smoothstep(0, 145, distInland);
+  const inlandEase = smoothstep(95, 720, distInland);
+  const valleyCarve = fbmC2(sDetail + 59, x * 0.0016, z * 0.0016, 2, 0.48);
 
   let inlandRelief = 0;
   if (inlandEase > 0) {
-    const rollingHills = fbmC2(sCont + 307, x * 0.00085, z * 0.00085, 4, 0.5) * 26.0;
-    const foothillRidges = erodedAlpineMassif(sRidge + 503, x - 210, z + 140, 490, 4);
-    inlandRelief = inlandEase * (22.0 + rollingHills + fastPow135(foothillRidges) * 86.0);
+    const rollingHills = fbmC2(sCont + 307, x * 0.0008, z * 0.0008, 3, 0.48) * 14.5;
+    const foothillRidges = erodedAlpineMassif(sRidge + 503, x - 210, z + 140, 540, 3);
+    inlandRelief = inlandEase * (18.5 + rollingHills + fastPow135(foothillRidges) * 56.0);
   }
 
   let h =
     0.4 +
-    distInland * 0.016 * (1.0 - inlandEase * 0.52) +
-    beachEase * 12.5 +
+    distInland * 0.014 * (1.0 - inlandEase * 0.55) +
+    beachEase * 11.2 +
     inlandRelief +
-    beachEase * valleyCarve * 7.5;
+    beachEase * valleyCarve * 4.2;
 
   // 1 & 2. Great Northern Alpine Mountain Massif + Snowy Section
   const xPlus340 = x + 340.0;
@@ -573,87 +573,80 @@ function evaluateIslandGeologyFast(
       const westSpur = Math.exp(-(dx3 * dx3 + dz3 * dz3) * (1 / (450 * 450)));
       const erodedPow115 = eroded > 0 ? eroded * Math.pow(eroded, 0.15) : 0;
       h +=
-        mtnMask * (erodedPow115 * 510.0 + 105.0) +
-        (hornPeak * 235.0 + secondaryPeak * 170.0 + westSpur * 135.0) *
+        mtnMask * (erodedPow115 * 525.0 + 112.0) +
+        (hornPeak * 240.0 + secondaryPeak * 172.0 + westSpur * 138.0) *
           (0.52 + 0.62 * eroded) *
           smoothstep(60, 400, distInland);
     }
   }
 
-  // 4. Rain-Shadow Golden Barchanoid & Star-Dune Erg
+  // 4. Flat, Wide, High-Speed Driveable Rust-Style Arid Alkali Playa & Sweeping Sand Sheet
   let desertMask = 0;
-  const dxDes0 = (x - 980.0) * (1 / 1460.0);
-  const dzDes0 = (z - 640.0) * (1 / 1320.0);
+  const dxDes0 = (x - 980.0) * (1 / 1480.0);
+  const dzDes0 = (z - 640.0) * (1 / 1340.0);
   const rawDesertR2 = dxDes0 * dxDes0 + dzDes0 * dzDes0;
-  if (rawDesertR2 < 2.45 && h < 290.0) {
-    const desertWarp1 = fbmC2(sCont + 419, x * 0.00095, z * 0.00095, 4) * 0.32;
-    const desertWarp2 = fbmC2(sDetail + 461, x * 0.0024, z * 0.0024, 3) * 0.12;
+  if (rawDesertR2 < 2.45 && h < 285.0) {
+    const desertWarp1 = fbmC2(sCont + 419, x * 0.00095, z * 0.00095, 3) * 0.30;
+    const desertWarp2 = fbmC2(sDetail + 461, x * 0.0024, z * 0.0024, 2) * 0.10;
     const dDesert = Math.sqrt(rawDesertR2) + desertWarp1 + desertWarp2;
     desertMask =
-      (1.0 - smoothstep(0.54, 1.08, dDesert)) *
-      smoothstep(0, 95, distInland) *
-      (1.0 - smoothstep(165.0, 290.0, h));
+      (1.0 - smoothstep(0.56, 1.08, dDesert)) *
+      smoothstep(0, 90, distInland) *
+      (1.0 - smoothstep(145.0, 275.0, h));
 
     if (desertMask > 0.001) {
-      const wx = x + fbmC2(sRidge + 701, x * 0.0018, z * 0.0018, 3) * 165.0;
-      const wz = z + fbmC2(sRidge + 733, x * 0.0018 + 9.2, z * 0.0018 - 4.7, 3) * 165.0;
-
-      const u1 = wx * 0.81 + wz * 0.59;
-      const v1 = -wx * 0.59 + wz * 0.81;
-      const ph1 = (u1 / 210.0) * Math.PI * 2 + Math.sin(v1 * 0.0042) * 1.65;
-      const s1 = Math.sin(ph1 - 0.52 * Math.sin(ph1));
-      const barchan1 = 1.0 - Math.pow(Math.abs(s1), 0.78);
-
-      const u2 = wx * 0.42 - wz * 0.91;
-      const v2 = wx * 0.91 + wz * 0.42;
-      const ph2 = (u2 / 148.0) * Math.PI * 2 + Math.cos(v2 * 0.0051) * 1.4;
-      const barchan2 = 1.0 - Math.pow(Math.abs(Math.sin(ph2 - 0.35 * Math.sin(ph2))), 0.85);
-
-      const macroDraa = fbmC2(sCont + 787, x * 0.0013, z * 0.0013, 3) * 11.0;
-      const coastDuneTaper = smoothstep(8, 180, distInland);
-      const ergTarget =
-        4.5 + coastDuneTaper * (21.5 + barchan1 * 24.0 + barchan2 * 11.5 + macroDraa);
-      h = h + (ergTarget - h) * (desertMask * 0.90);
+      // Silky-smooth open desert plain (+24.2m .. +27.6m, < 1.8% slope) — zero punishing waffle ridges!
+      const broadSwell = fbmC2(sCont + 787, x * 0.0015, z * 0.0015, 2, 0.45) * 1.55;
+      const windSheet =
+        fbmC2(
+          sDetail + 811,
+          (x * 0.82 + z * 0.57) * 0.0031,
+          (-x * 0.57 + z * 0.82) * 0.0021,
+          2,
+          0.4,
+        ) * 0.48;
+      const coastPlainTaper = smoothstep(6, 155, distInland);
+      const playaTarget = 3.0 + coastPlainTaper * (22.8 + broadSwell + windSheet);
+      h = h + (playaTarget - h) * (desertMask * 0.95);
     }
   }
 
-  // 5. Recessed Interdune Artesian Oasis (`(+920, +540)`, Water Level +16.5m)
+  // 5. Recessed Artesian Oasis (`(+920, +540)`, Water Level +16.5m, smooth drive-in banks & watertight +25.4m rim)
   let oasisMask = 0;
   const dxO = (x - 920.0) * (1 / 170.0);
   const dzO = (z - 540.0) * (1 / 150.0);
   const rawROasis2 = dxO * dxO + dzO * dzO;
-  if (rawROasis2 < 2.35 * 2.35) {
+  if (rawROasis2 < 2.25 * 2.25) {
     const rawROasis = Math.sqrt(rawROasis2);
     const invRO = rawROasis > 1e-6 ? 1 / rawROasis : 0;
     const cx = rawROasis > 1e-6 ? dxO * invRO : 1;
     const sz = rawROasis > 1e-6 ? dzO * invRO : 0;
-    // Chebyshev harmonics: cos(2t) = cx^2 - sz^2, sin(2t) = 2*cx*sz, sin(3t) = sz*(3*cx^2 - sz^2), cos(3t) = cx*(cx^2 - 3*sz^2)
     const cos2 = cx * cx - sz * sz;
     const sin2 = 2 * cx * sz;
     const cos3 = cx * (cx * cx - 3 * sz * sz);
     const sin3 = sz * (3 * cx * cx - sz * sz);
-    // cos(2t + 0.5) = cos2*COS_05 - sin2*SIN_05; sin(3t - 0.8) = sin3*COS_08 - cos3*SIN_08
     const oasisLobe =
-      0.07 * (cos2 * COS_05 - sin2 * SIN_05) + 0.04 * (sin3 * COS_08 - cos3 * SIN_08);
-    const oasisWarp = fbmC2(sDetail + 911, x * 0.0048, z * 0.0048, 3) * 0.11 + oasisLobe;
+      0.06 * (cos2 * COS_05 - sin2 * SIN_05) + 0.035 * (sin3 * COS_08 - cos3 * SIN_08);
+    const oasisWarp = fbmC2(sDetail + 911, x * 0.0046, z * 0.0046, 2) * 0.08 + oasisLobe;
     const rOasis = rawROasis + oasisWarp;
 
-    if (rOasis < 2.05) {
-      const rimTarget = Math.max(h, 28.0 + fbmC2(sDetail + 947, x * 0.006, z * 0.006, 2) * 2.4);
-      const rimSupport = smoothstep(2.05, 1.42, rOasis);
+    if (rOasis < 1.95) {
+      // Gentle natural +25.4m .. +26.4m rim flush with the surrounding +25.8m desert plain (zero volcano lip!)
+      const rimTarget = Math.max(h, 25.4 + fbmC2(sDetail + 947, x * 0.005, z * 0.005, 2) * 0.85);
+      const rimSupport = smoothstep(1.95, 1.18, rOasis);
       h = h + (rimTarget - h) * rimSupport;
 
-      if (rOasis < 1.28) {
-        const shoreBlend = smoothstep(1.28, 0.86, rOasis);
-        const bowlNorm = Math.min(1, rOasis / 0.94);
+      if (rOasis < 1.06) {
+        const shoreBlend = smoothstep(1.06, 0.80, rOasis);
+        const bowlNorm = Math.min(1, rOasis / 0.88);
         const springBed =
           15.8 -
           8.8 * Math.pow(Math.max(0, 1.0 - bowlNorm * bowlNorm), 0.76) +
-          fbmC2(sDetail + 977, x * 0.015, z * 0.015, 2) * 0.42;
+          fbmC2(sDetail + 977, x * 0.014, z * 0.014, 2) * 0.35;
         h = h + (springBed - h) * shoreBlend;
       }
 
-      oasisMask = (1.0 - smoothstep(0.88, 1.30, rOasis)) * smoothstep(0.48, 0.92, rOasis + 0.22);
+      oasisMask = (1.0 - smoothstep(0.84, 1.24, rOasis)) * smoothstep(0.46, 0.88, rOasis + 0.22);
     }
   }
 
@@ -721,14 +714,14 @@ function evaluateIslandGeologyFast(
 }
 
 /**
- * Evaluates natural Mojave / Colorado Plateau basin floor elevation at `(x, z)`.
+ * Evaluates flat, high-speed driveable Mojave / Alkali desert basin floor elevation at `(x, z)`.
  */
 function evaluateDesertBasinFloorFast(bank: SeedBank, x: number, z: number): number {
   const { sCont } = bank;
   return (
     11.0 +
-    fbmC2(sCont, x * 0.00085, z * 0.00085, 4, 0.48) * 7.2 +
-    fbmC2(sCont + 71, x * 0.0028, z * 0.0028, 3, 0.45) * 1.7
+    fbmC2(sCont, x * 0.00075, z * 0.00075, 2, 0.45) * 2.5 +
+    fbmC2(sCont + 71, x * 0.0020, z * 0.0020, 2, 0.4) * 0.42
   );
 }
 
@@ -1484,8 +1477,9 @@ export function buildKolmogorovWorld(
     });
   }
 
-  const verge = mode === "racetrack" ? 1.8 : 1.1;
-  const maxSlopeTan = Math.tan(0.58);
+  const verge = mode === "island" ? 8.2 : mode === "racetrack" ? 2.8 : 2.4;
+  const minShoulder = mode === "island" ? 24.0 : 12.0;
+  const maxSlopeTan = Math.tan(mode === "island" ? 0.44 : 0.54);
 
   const indexedRoads = roadBranches.map((b) => ({ road: b.road, closed: b.closed }));
   const roadIndex =
@@ -1571,31 +1565,31 @@ export function buildKolmogorovWorld(
       desert = mode === "highway" ? 1.0 : 0.0;
     }
 
-    // 1. Multi-road SDF + polynomial `smin` junction carving (drivable carriageways & smooth embankments)
+    // 1. Multi-road SDF + polynomial `smin` junction carving (wide smooth roadbeds & drive-off shoulders)
     let roadMask = 0;
-    let onCarriageway = false;
+    let onAsphaltCore = false;
     if (roadIndex) {
       const nr = roadIndex.nearest(x, z, _roadHitScratch);
       if (nr) {
+        onAsphaltCore = nr.rawDist <= nr.halfWidth + 1.15;
         if (nr.sdf <= 0) {
           h = nr.y;
-          roadMask = 1.0;
-          onCarriageway = true;
+          roadMask = nr.rawDist <= nr.halfWidth + 2.6 ? 1.0 : Math.max(0, 1.0 - (nr.rawDist - (nr.halfWidth + 2.6)) / 3.2);
         } else {
-          const shoulder = Math.max(7.5, (SHOULDER_K * Math.abs(h - nr.y)) / maxSlopeTan);
+          const shoulder = Math.max(minShoulder, (SHOULDER_K * Math.abs(h - nr.y)) / maxSlopeTan);
           if (nr.sdf < shoulder) {
             const t = smoothstep(0, 1, nr.sdf / shoulder);
             h = nr.y + (h - nr.y) * t;
           }
-          if (nr.sdf < 2.4) {
-            roadMask = 1.0 - nr.sdf * (1 / 2.4);
+          if (nr.rawDist < nr.halfWidth + 3.4) {
+            roadMask = Math.max(0, 1.0 - (nr.rawDist - (nr.halfWidth + 1.0)) * (1 / 2.4));
           }
         }
       }
     }
 
     // 2. Flush C12 lot-pad grading outside active asphalt carriageways (guarantees 0.00m foundation error!)
-    if (!onCarriageway && lotPads.length > 0) {
+    if (!onAsphaltCore && lotPads.length > 0) {
       h = gradeLotPads(x, z, h, maxSlopeTan);
     }
 
@@ -1838,7 +1832,7 @@ export function buildKolmogorovWorld(
             rx: 470,
             rz: 390,
             levelY: LAKE_WATER_LEVEL,
-            segments: 136,
+            segments: 56,
             style: "lake",
           },
           {
@@ -1850,7 +1844,7 @@ export function buildKolmogorovWorld(
             rx: 170,
             rz: 150,
             levelY: OASIS_WATER_LEVEL,
-            segments: 96,
+            segments: 40,
             style: "oasis",
           },
         ]
@@ -1865,16 +1859,15 @@ export function buildKolmogorovWorld(
           ? { pos: [0, WATER_LEVEL + 0.55, 445], rotY: 0 }
           : null;
 
-  // 5. Spawn Point: Place vehicle directly on the Ring Road (Island) or upstream of the first Highway Y-Split!
+  // 5. Spawn Point: Place vehicle on the SE Desert Ring Road (+Z aligned!) right beside the flat Golden Desert & Oasis!
   let spawnPoint: [number, number, number] = [0, 8, 0];
   if (mode === "island" && primaryRoad) {
-    // Spawn on the Ring Road ~48m upstream of the East Coastal Bypass Y-Split!
     let bestS = 0;
     let bestD2 = Infinity;
-    for (let i = 0; i < 160; i++) {
-      const s = (i / 160) * primaryRoad.length;
+    for (let i = 0; i < 180; i++) {
+      const s = (i / 180) * primaryRoad.length;
       const p = primaryRoad.at(s).pos;
-      const d2 = (p[0] - 1495) * (p[0] - 1495) + (p[2] + 455) * (p[2] + 455);
+      const d2 = (p[0] - 1515) * (p[0] - 1515) + (p[2] - 280) * (p[2] - 280);
       if (d2 < bestD2) {
         bestD2 = d2;
         bestS = s;
@@ -1941,7 +1934,7 @@ export function buildRoadRibbonGeometry(
   const uEdgeR = 1.0 - uEdgeL;
 
   const latOffsets = [halfWidth + skirt, halfWidth, 0, -halfWidth, -(halfWidth + skirt)];
-  const yOffsets = [-0.16, 0.055, 0.09, 0.055, -0.16];
+  const yOffsets = [-0.18, 0.085, 0.125, 0.085, -0.18];
   const uCoords = [0.0, uEdgeL, 0.5, uEdgeR, 1.0];
 
   let arc = 0;
