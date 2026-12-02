@@ -4,7 +4,7 @@
 - **`threejs-khr-garage` Pattern (Vehicles)**:
   - **Build Mode**: Procedural paper-shell / parametric hull CAD with live part offsets and semantic roles.
   - **Trace Mode**: Ring-sequence cross-section shell tracer (`RING_SEQUENCE`-style lofted station ribs from bow to transom).
-  - **Paint / Import Mode**: Universal mesh/CAD/GLB/USDZ (`tinyusdz`) import gate (`+Z` forward, `[1, 1, 1]` scale, SI metres) + `three-mesh-bvh` 3D face paintbrush segmentation into semantic boat parts (`hull`, `keel`, `rudder`, `outboard_prop`, `cabin_door`, `cleat`, `seat`) -> auto-rigging into `KHR_physics_rigid_bodies`.
+  - **Paint / Import Mode**: Universal `.glb` / `.gltf` import gate (`+Z` forward, `[1, 1, 1]` scale, SI metres) + `three-mesh-bvh` 3D face paintbrush segmentation into semantic boat parts (`hull`, `keel`, `rudder`, `outboard_prop`, `cabin_door`, `cleat`, `seat`) -> auto-rigging into `KHR_physics_rigid_bodies`.
   - **Test Pad Mode**: Live `<PhysicsWorld>` wave tank with buoyancy, X-ray CoM / center-of-buoyancy / metacenter overlays, `dcStyle` Dreamcast shader toggle, breakaway slug testing (`KhrBreakawaySpec`), and strict `.glb` validation report -> `exportKhrGlb`.
 - **`threejs-khr-house` Pattern (Modular Rafts / Houseboats)**:
   - Invisible socket-face / gunwale edge-strip raycast colliders (`raycast` directly on socket quads, `raycast={() => null}` on `LineSegments`, `e.stopPropagation()` on `onPointerOver`) for snapping pontoons, deck tiles, cabins, helms, and outboard mounts with zero distance-heuristic guessing.
