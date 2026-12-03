@@ -18,3 +18,11 @@ Bare repo for **Gemini 4 Carbon (High) / Deep Thinker + Google Search AI Mode + 
   - [`docs/stack-contracts/khr3-c12-api.md`](./docs/stack-contracts/khr3-c12-api.md) (`@khr3/c12@0.4.0` — `RoadLike`, `planSettlement`, cyclotomic $\mathbb{Z}[1/2, \sqrt{3}]$ sockets)
   - [`docs/stack-contracts/kolmo-api.md`](./docs/stack-contracts/kolmo-api.md) (`@pinkaphant/kolmo@0.8.0` — Koota ECS traits & replay)
   - [`docs/stack-contracts/threejs-khr-flight-readme.md`](./docs/stack-contracts/threejs-khr-flight-readme.md) (`threejs-khr-flight` — KHR Hangar 4-mode workbench pattern)
+
+## Co-op room mutations
+
+Set `WORLD_EDIT_TOKEN` to a strong shared secret. Production startup fails without it. Connect the UI with `?editToken=...`; the client removes the token from the visible URL and sends it when opening the room socket. `WORLD_MAX_ROOMS`, `WORLD_MAX_OPS`, and `WORLD_MAX_SEEN_OP_IDS` optionally override the bounded room-state defaults of 256 rooms, 4,096 operations, and 16,384 operation IDs.
+
+## Package build
+
+`npm run build` emits both the web application and the importable library entrypoint. `npm run pack:dry` verifies the publish contents.

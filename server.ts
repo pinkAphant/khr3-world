@@ -9,8 +9,23 @@ import type { MapOp, MapTopology, NetMessage } from "./src/types/protocol";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === "production";
+const EDIT_TOKEN = process.env.WORLD_EDIT_TOKEN?.trim() ?? "";
+const positiveIntEnv = (name: string, fallback: number): number => {
+  const value = Number(process.env[name] ?? fallback);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+};
 const MAX_PLAYERS = 8;
-const MAX_OPS = 4096;
+const MAX_OPS = positiveIntEnv("WORLD_MAX_OPS", 4096);
+const MAX_SEEN_OP_IDS = positiveIntEnv("WORLD_MAX_SEEN_OP_IDS", 16384);
+const MAX_ROOMS = positiveIntEnv("WORLD_MAX_ROOMS", 256);
+
+function isEditToken(raw: string | null): boolean {
+  if (!EDIT_TOKEN) return true;
+  if (!raw) return false;
+  const expected = crypto.createHash("sha256").update(EDIT_TOKEN).digest();
+  const actual = crypto.createHash("sha256").update(raw).digest();
+  return crypto.timingSafeEqual(actual, expected);
+}
 
 interface PeerSession {
   id: string;
@@ -32,6 +47,15 @@ const rooms = new Map<string, RoomState>();
 function getOrCreateRoom(roomId: string): RoomState {
   let room = rooms.get(roomId);
   if (!room) {
+    while (rooms.size >= MAX_ROOMS) {
+      const oldestId = rooms.keys().next().value as string | undefined;
+      if (oldestId === undefined) break;
+      const oldest = rooms.get(oldestId);
+      if (oldest) {
+        for (const peer of oldest.peers.values()) peer.ws.close(4000, "ROOM_EVICTED");
+      }
+      rooms.delete(oldestId);
+    }
     room = {
       seed: "K7M9P2QR",
       mode: "island",
@@ -39,8 +63,10 @@ function getOrCreateRoom(roomId: string): RoomState {
       seenOpIds: new Set(),
       peers: new Map(),
     };
-    rooms.set(roomId, room);
   }
+  // Map order is the LRU order used when the configured room cap is reached.
+  rooms.delete(roomId);
+  rooms.set(roomId, room);
   return room;
 }
 
@@ -54,6 +80,9 @@ function broadcastRoom(room: RoomState, msg: NetMessage, excludeId?: string) {
 }
 
 async function startServer() {
+  if (IS_PROD && !EDIT_TOKEN) {
+    throw new Error("WORLD_EDIT_TOKEN is required in production for room mutations");
+  }
   const app = express();
   app.use(express.json());
 
@@ -68,6 +97,7 @@ async function startServer() {
       seed: room.seed,
       mode: room.mode,
       opCount: room.ops.length,
+      seenOpCount: room.seenOpIds.size,
       peerCount: room.peers.size,
       maxPlayers: MAX_PLAYERS,
     });
@@ -80,6 +110,13 @@ async function startServer() {
     const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
     const match = url.pathname.match(/^\/(?:ws|parties)\/map-room\/([a-zA-Z0-9_-]+)$/);
     if (!match) return;
+    const authorization = request.headers.authorization ?? "";
+    const suppliedToken = url.searchParams.get("editToken") ?? (authorization.startsWith("Bearer ") ? authorization.slice(7) : null);
+    if (!isEditToken(suppliedToken)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit("connection", ws, match[1]);
     });
@@ -132,6 +169,8 @@ async function startServer() {
       if (msg.type === "op" && msg.op && typeof msg.op.id === "string") {
         if (room.seenOpIds.has(msg.op.id)) return;
         room.seenOpIds.add(msg.op.id);
+        rooms.delete(roomId);
+        rooms.set(roomId, room);
 
         if (msg.op.t === "reset") {
           room.seed = msg.op.seed;
@@ -153,7 +192,12 @@ async function startServer() {
           } else {
             room.ops.push(msg.op);
           }
-          if (room.ops.length > MAX_OPS) room.ops.shift();
+          while (room.ops.length > MAX_OPS) room.ops.shift();
+        }
+        while (room.seenOpIds.size > MAX_SEEN_OP_IDS) {
+          const oldest = room.seenOpIds.values().next().value as string | undefined;
+          if (oldest === undefined) break;
+          room.seenOpIds.delete(oldest);
         }
 
         broadcastRoom(room, { type: "op", op: msg.op }, peerId);

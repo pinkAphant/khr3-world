@@ -21,6 +21,12 @@ export function usePartySync(roomId = "kolmogorov-main") {
     let disposed = false;
     let reconnectTimer: number | null = null;
     const activePeers = new Set<string>();
+    const currentUrl = new URL(window.location.href);
+    const editToken = currentUrl.searchParams.get("editToken");
+    if (editToken) {
+      currentUrl.searchParams.delete("editToken");
+      window.history.replaceState(null, "", `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`);
+    }
 
     const sendOp = (op: MapOp) => {
       const ws = wsRef.current;
@@ -36,7 +42,8 @@ export function usePartySync(roomId = "kolmogorov-main") {
     const connect = () => {
       if (disposed) return;
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${protocol}//${window.location.host}/ws/map-room/${encodeURIComponent(roomId)}`;
+      const authQuery = editToken ? `?editToken=${encodeURIComponent(editToken)}` : "";
+      const url = `${protocol}//${window.location.host}/ws/map-room/${encodeURIComponent(roomId)}${authQuery}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
 

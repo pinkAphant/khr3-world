@@ -120,11 +120,13 @@ export function sampleSubmersionDepth(
   surface: WaterSurfaceSpec,
   timeSec: number,
   fluidVelOut?: THREE.Vector3,
+  gravityUp?: THREE.Vector3,
 ): number {
   const w = evaluateTrochoidalWave(point.x, point.z, timeSec, _waveScratch);
   if (fluidVelOut) fluidVelOut.set(w.velX, w.velY, w.velZ);
   if (surface.kind === "planar") {
-    return surface.levelY + w.dispY - point.y;
+    const signedPointHeight = gravityUp ? point.dot(gravityUp) : point.y;
+    return surface.levelY + w.dispY - signedPointHeight;
   }
   const radialDist = point.distanceTo(surface.center);
   return surface.radiusM + w.dispY * 0.45 - radialDist;
@@ -155,14 +157,14 @@ export function stepCustomGravityBuoyancy(
 
     const t = body.translation();
     _pos.set(t.x, t.y, t.z);
-    const depth = sampleSubmersionDepth(_pos, surface, timeSec, _relVel);
-    const subFrac = THREE.MathUtils.clamp((depth + halfHeightM) / (2 * halfHeightM), 0, 1);
-    if (subFrac <= 0) continue;
-
     const gVec = _gravTmp.copy(gravityField(_pos));
     const gMag = gVec.length();
     if (gMag < 1e-4) continue;
     _up.copy(gVec).multiplyScalar(-1 / gMag);
+
+    const depth = sampleSubmersionDepth(_pos, surface, timeSec, _relVel, _up);
+    const subFrac = THREE.MathUtils.clamp((depth + halfHeightM) / (2 * halfHeightM), 0, 1);
+    if (subFrac <= 0) continue;
 
     const mass = Math.max(body.mass(), 1);
     const maxAccel = gMag * 3.0; // Added-mass clamping prevents solver bounce
@@ -246,7 +248,7 @@ export function stepWatercraftHydrodynamics(
   for (let i = 0; i < HULL_STATIONS.length; i++) {
     const [sx, sy, sz] = HULL_STATIONS[i];
     _stationWorld.set(sx, sy, sz).applyQuaternion(_quat).add(_pos);
-    const depth = sampleSubmersionDepth(_stationWorld, surface, timeSec, _relVel);
+    const depth = sampleSubmersionDepth(_stationWorld, surface, timeSec, _relVel, _up);
     const frac = THREE.MathUtils.clamp((depth + stationHalfH) / (2 * stationHalfH), 0, 1);
     if (frac <= 0) continue;
 
@@ -297,7 +299,7 @@ export function stepWatercraftHydrodynamics(
 
   // Submersion-gated stern outboard propeller & vectored rudder at [0, -0.34, -2.25]
   _stationWorld.set(0, -0.34, -2.25).applyQuaternion(_quat).add(_pos);
-  const propDepth = sampleSubmersionDepth(_stationWorld, surface, timeSec);
+  const propDepth = sampleSubmersionDepth(_stationWorld, surface, timeSec, undefined, _up);
   const propSubmersion = THREE.MathUtils.clamp((propDepth + 0.22) / 0.44, 0, 1);
 
   if (propSubmersion > 0.02) {
