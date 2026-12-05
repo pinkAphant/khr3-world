@@ -1,0 +1,35 @@
+export type MapTopology = "island" | "highway" | "racetrack" | "c12" | "planet";
+export type ZoneCode = "C12" | "KHR3-C12" | "KHR3" | "SHAFT" | "BUNKER";
+
+export type MapOp =
+  | { id: string; t: "sculpt"; x: number; z: number; r: number; d: number }
+  | { id: string; t: "road"; i: number; x: number; z: number }
+  | {
+      id: string;
+      t: "zone";
+      code: ZoneCode;
+      x: number;
+      z: number;
+      rot: number;
+      r: number;
+      yawStep?: number;
+      w?: number;
+      dCells?: number;
+      storeys?: number;
+    }
+  | { id: string; t: "undo"; targetOpId: string }
+  | { id: string; t: "reset"; seed: string; mode: MapTopology };
+
+export type NetMessage =
+  | {
+      type: "snapshot";
+      selfId: string;
+      seed: string;
+      mode: MapTopology;
+      ops: MapOp[];
+      peers: Array<{ id: string; p: [number, number, number]; ry: number }>;
+    }
+  | { type: "op"; op: MapOp }
+  | { type: "pose"; id: string; p: [number, number, number]; ry: number }
+  | { type: "peer-join"; id: string; p: [number, number, number]; ry: number }
+  | { type: "peer-leave"; id: string };
