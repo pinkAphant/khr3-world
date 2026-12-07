@@ -95,6 +95,14 @@ export {
   type MathCarInstance,
 } from "./core/mathCar";
 
+export {
+  KHR_HEIGHTFIELD_FLAGS,
+  transposeHeightfieldForRapier,
+  sampleRapierHeightfield,
+  createHeightfieldGeometry,
+  type HeightfieldLayout,
+} from "./core/heightfield";
+
 export type {
   MapTopology,
   ZoneCode,

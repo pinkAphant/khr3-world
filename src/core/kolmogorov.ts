@@ -46,7 +46,7 @@ export const CHUNK_VERTS = CHUNK_SEGMENTS + 1;
 
 export const ISLAND_DIAMETER = 4500;
 export const ISLAND_CHUNK_SIZE = 1400; // 4x4 grid = 5,600m span enclosing the 4,500m island + shelf
-export const ISLAND_CHUNK_SEGMENTS = 96; // 97x97x16 = 150,544 verts (~295k purposeful Dreamcast++/PS2 tris, 4x leaner!)
+export const ISLAND_CHUNK_SEGMENTS = 96; // 97x97x16 = 150,544 verts (~295k purposeful 6th-gen arcade tris, 4x leaner!)
 
 export const WATER_LEVEL = 0.0;
 export const LAKE_WATER_LEVEL = 76.0;

@@ -1721,22 +1721,37 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     makeWheelTag("wheel_rr", wheelRrObj, wPosRR, false),
   ];
 
-  _cachedCarTemplate = {
+  const driverSeatPos: [number, number, number] = [0.34, 0.56, -0.14];
+  const passengerSeatPos: [number, number, number] = [-0.34, 0.56, -0.14];
+  const exitLeftPos: [number, number, number] = [1.45, 0.45, 0.05];
+  const identityQuat: [number, number, number, number] = [0, 0, 0, 1];
+
+  const builtBundle: KhrAssetBundle = {
     scene,
     bodies,
     wheels,
     propellers: [],
     sockets: {
-      driver_seat: [0.34, 0.56, -0.14],
-      passenger_seat: [-0.34, 0.56, -0.14],
-      exit_left: [1.45, 0.45, 0.05],
+      driverSeat: driverSeatPos,
+      driver_seat: driverSeatPos,
+      passenger_seat: passengerSeatPos,
+      driverExit: exitLeftPos,
+      exit_left: exitLeftPos,
+    },
+    socketPoses: {
+      driverSeat: { name: "driverSeat", position: driverSeatPos, quaternion: identityQuat, parentPartName: "chassis" },
+      driver_seat: { name: "driver_seat", position: driverSeatPos, quaternion: identityQuat, parentPartName: "chassis" },
+      passenger_seat: { name: "passenger_seat", position: passengerSeatPos, quaternion: identityQuat, parentPartName: "chassis" },
+      driverExit: { name: "driverExit", position: exitLeftPos, quaternion: identityQuat, parentPartName: "chassis" },
+      exit_left: { name: "exit_left", position: exitLeftPos, quaternion: identityQuat, parentPartName: "chassis" },
     },
     totalDynamicMass,
     centerOfMass: assemblyCom,
     tune: MATH_CAR_TUNE,
   };
+  _cachedCarTemplate = builtBundle;
 
-  return _cachedCarTemplate;
+  return builtBundle;
 }
 
 export interface MathCarInstance {

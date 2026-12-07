@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { acceleratedRaycast, MeshBVH } from "three-mesh-bvh";
-import { createHeightfieldGeometry, exportKhrGlb, KhrHeightfield } from "@khr3/core";
+import { exportKhrGlb } from "@khr3/core";
+import { createHeightfieldGeometry } from "../core/heightfield";
+import { KhrHeightfield } from "./KhrHeightfield";
 import { SIDE_METRES, STOREY_METRES } from "@khr3/c12";
 
 const NOOP_RAYCAST = () => null;

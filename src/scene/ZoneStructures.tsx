@@ -4,13 +4,17 @@ import { useThree } from "@react-three/fiber";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { CuboidCollider, RigidBody } from "@react-three/rapier";
 import {
-  DOOR_HINGE_SPEC,
   SIDE_METRES,
   STOREY_METRES,
   triangleCorners,
   type InstanceBatch,
   type PieceKind,
 } from "@khr3/c12";
+
+const DOOR_HINGE_SPEC = {
+  openingWidthM: 0.9,
+  openingHeightM: 2.1,
+} as const;
 import type { RoadSignInstance, ZonePlacement } from "../core/kolmogorov";
 import {
   createC12FacadeTexture,
