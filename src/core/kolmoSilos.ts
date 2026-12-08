@@ -474,12 +474,14 @@ export function createHangarVtolBundle(): KhrAssetBundle {
     roughness: 0.26,
     clearcoat: 0.85,
     clearcoatRoughness: 0.1,
+    flatShading: true,
   });
   const carbonStrutMat = new THREE.MeshStandardMaterial({
     name: "vtol_carbon_frame",
     color: "#1e293b",
     metalness: 0.55,
     roughness: 0.44,
+    flatShading: true,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     name: "vtol_rescue_amber",
@@ -488,6 +490,7 @@ export function createHangarVtolBundle(): KhrAssetBundle {
     emissiveIntensity: 0.28,
     metalness: 0.4,
     roughness: 0.32,
+    flatShading: true,
   });
   const canopyMat = new THREE.MeshPhysicalMaterial({
     name: "vtol_bubble_canopy",
@@ -495,6 +498,7 @@ export function createHangarVtolBundle(): KhrAssetBundle {
     metalness: 0.15,
     roughness: 0.06,
     clearcoat: 1.0,
+    flatShading: true,
     transparent: true,
     opacity: 0.75,
     depthWrite: false,
@@ -504,6 +508,7 @@ export function createHangarVtolBundle(): KhrAssetBundle {
     color: "#0f172a",
     metalness: 0.62,
     roughness: 0.3,
+    flatShading: true,
   });
 
   // 1. Primary lofted teardrop fuselage
@@ -765,18 +770,21 @@ export function createArmoryCarbineBundle(): KhrAssetBundle {
     color: "#334155",
     metalness: 0.78,
     roughness: 0.28,
+    flatShading: true,
   });
   const polymerMat = new THREE.MeshStandardMaterial({
     name: "carbine_grip_polymer",
     color: "#111827",
     metalness: 0.14,
     roughness: 0.76,
+    flatShading: true,
   });
   const barrelSteelMat = new THREE.MeshStandardMaterial({
     name: "carbine_fluted_barrel",
     color: "#94a3b8",
     metalness: 0.92,
     roughness: 0.18,
+    flatShading: true,
   });
   const holoLensMat = new THREE.MeshStandardMaterial({
     name: "carbine_holo_optic",
@@ -785,6 +793,7 @@ export function createArmoryCarbineBundle(): KhrAssetBundle {
     emissiveIntensity: 1.4,
     roughness: 0.1,
     metalness: 0.2,
+    flatShading: true,
   });
 
   // 1. Beveled extruded CNC upper receiver + shroud (+Z forward, grip at origin)
@@ -1001,12 +1010,14 @@ export function createMeleeShockBladeBundle(): KhrAssetBundle {
     color: "#1e293b",
     metalness: 0.22,
     roughness: 0.74,
+    flatShading: true,
   });
   const guardMat = new THREE.MeshStandardMaterial({
     name: "melee_titanium_guard",
     color: "#94a3b8",
     metalness: 0.88,
     roughness: 0.24,
+    flatShading: true,
   });
   const bladeSteelMat = new THREE.MeshPhysicalMaterial({
     name: "melee_honed_carbide",
@@ -1014,6 +1025,7 @@ export function createMeleeShockBladeBundle(): KhrAssetBundle {
     metalness: 0.94,
     roughness: 0.14,
     clearcoat: 0.7,
+    flatShading: true,
   });
   const shockEdgeMat = new THREE.MeshStandardMaterial({
     name: "melee_kinetic_arc_edge",
@@ -1022,6 +1034,7 @@ export function createMeleeShockBladeBundle(): KhrAssetBundle {
     emissiveIntensity: 1.35,
     roughness: 0.16,
     metalness: 0.3,
+    flatShading: true,
   });
 
   // 1. Ribbed Lathe Grip + Weighted Pommel (extending along +Y from hand grip origin)
@@ -1166,22 +1179,26 @@ export function createProvingRangeTargetBundle(): KhrAssetBundle {
     color: "#334155",
     metalness: 0.62,
     roughness: 0.48,
+    flatShading: true,
   });
   const torsoMat = new THREE.MeshStandardMaterial({
     color: "#e2e8f0",
     metalness: 0.25,
     roughness: 0.55,
+    flatShading: true,
   });
   const plateMat = new THREE.MeshStandardMaterial({
     color: "#f59e0b",
     metalness: 0.45,
     roughness: 0.32,
+    flatShading: true,
   });
   const bullseyeMat = new THREE.MeshStandardMaterial({
     color: "#ef4444",
     emissive: "#b91c1c",
     emissiveIntensity: 0.45,
     roughness: 0.3,
+    flatShading: true,
   });
 
   // 1. Anchored steel pedestal base (y = 0..0.24m)
@@ -1406,11 +1423,13 @@ export function createBreakableSupplyCrateBundle(accentHex = "#d97706"): KhrAsse
     color: "#1e293b",
     metalness: 0.62,
     roughness: 0.48,
+    flatShading: true,
   });
   const panelMat = new THREE.MeshStandardMaterial({
     color: accentHex,
     metalness: 0.32,
     roughness: 0.44,
+    flatShading: true,
   });
 
   const coreObj = new THREE.Group();
@@ -1746,10 +1765,10 @@ export function computeSiloHubLayout(
 
   const groundAt = (x: number, z: number) => Math.max(WATER_LEVEL + 0.45, sampleGround(x, z));
 
-  const carY = Math.max(sy, groundAt(sx, sz) + 0.55);
+  const carY = groundAt(sx, sz) + 0.14;
   const vtolX = sx + 10.5;
   const vtolZ = sz + 4.0;
-  const vtolY = groundAt(vtolX, vtolZ) + 0.32;
+  const vtolY = groundAt(vtolX, vtolZ) + 0.18;
 
   const actorX = sx + 4.2;
   const actorZ = sz - 1.8;
@@ -1766,11 +1785,21 @@ export function computeSiloHubLayout(
     };
   });
 
+  const fallbackBoat =
+    mode === "island"
+      ? { pos: [320, WATER_LEVEL + 0.24, 2240] as const, rotY: 0.25 }
+      : mode === "c12"
+        ? { pos: [-160, WATER_LEVEL + 0.24, 138] as const, rotY: 0 }
+        : mode === "racetrack"
+          ? { pos: [0, WATER_LEVEL + 0.24, 445] as const, rotY: 0 }
+          : null;
+  const activeBoat = boatSpawn ?? fallbackBoat;
+
   let marinaBoat: SiloStationPose | null = null;
-  if ((mode === "island" || mode === "c12" || mode === "racetrack") && boatSpawn) {
+  if ((mode === "island" || mode === "c12" || mode === "racetrack") && activeBoat) {
     marinaBoat = {
-      pos: [boatSpawn.pos[0], WATER_LEVEL + 0.24, boatSpawn.pos[2]],
-      rotY: boatSpawn.rotY,
+      pos: [activeBoat.pos[0], WATER_LEVEL + 0.24, activeBoat.pos[2]],
+      rotY: activeBoat.rotY,
     };
   }
 

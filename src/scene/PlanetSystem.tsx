@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { RigidBody } from "@react-three/rapier";
@@ -113,6 +113,8 @@ export function PlanetSystem({
 }: PlanetSystemProps) {
   const seed = useEditorStore((s) => s.seed);
   const waterMat = useMemo(() => createSphericalWaterMaterial(), []);
+  const waterMatRef = useRef<THREE.ShaderMaterial>(waterMat);
+  waterMatRef.current = waterMat;
   const surfaceMats = useMemo(
     () => ({
       terra: createPlanetSurfaceMaterial("terra"),
@@ -194,7 +196,7 @@ export function PlanetSystem({
   }, [builtPlanets, onSpawnReady, onBoatSpawnReady, onPortalPose]);
 
   useFrame((state) => {
-    waterMat.uniforms.uTime.value = state.clock.elapsedTime;
+    waterMatRef.current.uniforms.uTime.value = state.clock.elapsedTime;
   });
 
   return (

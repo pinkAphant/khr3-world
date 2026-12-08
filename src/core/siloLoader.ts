@@ -1,6 +1,45 @@
+import * as THREE from "three";
 import { loadKhrGlb, type KhrAssetBundle } from "@khr3/core";
 import { bakeGateAssetGlb, type GateAssetKind } from "@pinkaphant/kolmo/gate";
 import { classifyKhrSiloBundle, type KolmoSiloClassification } from "./kolmoSilos";
+
+const KOLMO_TEX_SLOTS = [
+  "map",
+  "emissiveMap",
+  "roughnessMap",
+  "metalnessMap",
+  "aoMap",
+  "alphaMap",
+] as const;
+
+/**
+ * Enforces the canonical Kolmo flat-lit + crisp `NearestFilter` visual contract across any
+ * `THREE.Object3D` hierarchy (procedurally compiled recipes or imported Khronos `.glb`s).
+ */
+export function applyKolmoFlatStyle<T extends THREE.Object3D>(root: T): T {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      if ("flatShading" in mat && !(mat as { flatShading: boolean }).flatShading) {
+        (mat as THREE.MeshStandardMaterial).flatShading = true;
+        mat.needsUpdate = true;
+      }
+      const matRec = mat as unknown as Record<string, unknown>;
+      for (const slot of KOLMO_TEX_SLOTS) {
+        const tex = matRec[slot];
+        if (tex instanceof THREE.Texture) {
+          tex.magFilter = THREE.NearestFilter;
+          tex.minFilter = THREE.NearestMipmapLinearFilter;
+          tex.anisotropy = 1;
+          tex.needsUpdate = true;
+        }
+      }
+    }
+  });
+  return root;
+}
 
 function inferGateKindFromFilename(stem: string): GateAssetKind {
   if (/car|coupe|sedan|truck|buggy|van|rover|kart|rally|gt/i.test(stem)) {
@@ -68,6 +107,8 @@ export async function ingestSiloGlbBytes(
     gateNormalized = true;
   }
 
+  applyKolmoFlatStyle(bundle.scene);
+
   const ud = (bundle.scene.userData ?? {}) as Record<string, unknown>;
   if (!ud.label) {
     ud.label = cleanStem;
@@ -101,3 +142,4 @@ export async function ingestSiloGlbBytes(
   const classification = classifyKhrSiloBundle(bundle);
   return { bundle, classification, gateNormalized };
 }
+

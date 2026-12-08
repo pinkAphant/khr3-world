@@ -2,7 +2,7 @@
 
 ## Existing Stack Contracts (From `@khr3/core` & `@pinkaphant/ecctrl` Docs)
 - **Column-Major Rapier Heightfields (`@khr3/core`)**:
-  - Rapier 0.19 `ColliderDesc.heightfield(nrows, ncols, heights, scale, flags)` expects `(nrows + 1) * (ncols + 1)` heights in **column-major** order (`heights[xCol * (nrows + 1) + zRow]`), and `@react-three/rapier@2.2.0`'s `<HeightfieldCollider>` has a `scaleColliderArgs` bug (`s.x * scale.x * scale.y * scale.z`).
+  - Rapier 0.19 `ColliderDesc.heightfield(nrows, ncols, heights, scale, flags)` expects `(nrows + 1) * (ncols + 1)` heights in **column-major** order (`heights[xCol * (nrows + 1) + zRow]`) scaled directly in `[1, 1, 1]` SI world metres.
   - **Always use `@khr3/core`'s `<KhrHeightfield>`**, `KHR_HEIGHTFIELD_FLAGS` (`HeightFieldFlags.FIX_INTERNAL_EDGES = 1`), `sampleRapierHeightfield`, `transposeHeightfieldForRapier`, and `createHeightfieldGeometry` (whose cell diagonals and finite-difference normals match Rapier 1:1).
 - **Static Architectural Compounding (`@khr3/core`)**:
   - `<KhrAssembly bundle={...} fixedRoot />` automatically merges multi-part kinematic architectural `.glb` assets into a **single `type="fixed"` Rapier `RigidBody`**, keeping monument/outpost collider overhead flat.
@@ -21,7 +21,7 @@
   - **HD WebGPU Tier**: Height-blended stochastic/triplanar TSL splatmaps (zero UV tiling repetition), WebGPU compute frustum + Hi-Z culled instanced foliage/clutter, and `three-mesh-bvh` / WGSL ray-traced shadows and ambient occlusion.
 
 ## Known Pitfalls
-- Never use `@react-three/rapier`'s `<HeightfieldCollider>`; use `<KhrHeightfield>` or direct `ColliderDesc.heightfield` with `KHR_HEIGHTFIELD_FLAGS` in a pooled chunk manager.
+- Use `<KhrHeightfield>` (or direct `ColliderDesc.heightfield` with `transposeHeightfieldForRapier` + `KHR_HEIGHTFIELD_FLAGS`) in a pooled chunk manager so visual mesh diagonals and physics heightfields stay aligned.
 - Mutating `heights` in-place on `<KhrHeightfield>` requires incrementing its `version` prop, and chunk generation should run in Web Workers using `sampleRapierHeightfield` into transferable `Float32Array` buffers to prevent frame spikes.
 - Beyond ~8–16 km from `[0, 0, 0]`, `float32` vertex/Rapier coordinates jitter; rebase chunk origins around the active Koota actor/vehicle sector.
 

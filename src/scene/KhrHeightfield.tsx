@@ -29,8 +29,8 @@ export interface KhrHeightfieldProps extends Omit<RigidBodyProps, "type" | "coll
 }
 
 /**
- * Direct Rapier WASM heightfield body & collider (`HeightFieldFlags.FIX_INTERNAL_EDGES`),
- * bypassing `@react-three/rapier`'s `<HeightfieldCollider>` `scaleColliderArgs` mutation.
+ * Direct Rapier WASM column-major heightfield body & collider (`HeightFieldFlags.FIX_INTERNAL_EDGES`)
+ * scaled in `[1, 1, 1]` SI world metres so mesh cell diagonals and physics triangles match 1:1.
  */
 export function KhrHeightfield({
   ref,

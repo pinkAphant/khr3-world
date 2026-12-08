@@ -102,6 +102,16 @@ test("Kolmogorov 4.5 km island, Forever Road network, multi-planet gravity, and 
   const highwayWorld = buildKolmogorovWorld("K7M9P2QR", "highway", [], 0);
   assert.ok(highwayWorld.chunks.length > 0);
   assert.equal(highwayWorld.spawnPoint.length, 3);
+  for (const br of highwayWorld.roadBranches) {
+    for (const sp of br.samples) {
+      assert.ok(sp.x >= -640 && sp.x <= 640 && sp.z >= -320 && sp.z <= 1280, `Road sample (${sp.x}, ${sp.z}) exceeded highway terrain bounds`);
+    }
+  }
+  for (const br of highwayWorld.roadBranches) {
+    for (const sp of br.samples) {
+      assert.ok(sp.x >= -640 && sp.x <= 640 && sp.z >= -320 && sp.z <= 1280, `Road sample (${sp.x}, ${sp.z}) exceeded highway terrain bounds`);
+    }
+  }
 
   const planets = getPlanetoidSpecs("K7M9P2QR");
   assert.equal(planets.length, 3);

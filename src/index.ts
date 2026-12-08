@@ -166,7 +166,9 @@ export {
   type SiloHubLayout,
 } from "./core/kolmoSilos";
 
-export { ingestSiloGlbBytes } from "./core/siloLoader";
+export { applyKolmoFlatStyle, ingestSiloGlbBytes } from "./core/siloLoader";
+
+export { quantizeRgb555BayerBuffer } from "./shaders/dcps2Terrain";
 
 export type {
   MapTopology,

@@ -298,6 +298,7 @@ function C12InstancedKind({
           map={mapTex}
           roughness={style.roughness}
           metalness={style.metalness}
+          flatShading
         />
       </instancedMesh>
       {colliders.length > 0 && (
@@ -370,15 +371,15 @@ export function RacetrackStartGantry({
         <CuboidCollider args={[0.45, 3.4, 0.45]} position={[pillarX, 3.4, 0]} />
         <mesh position={[-pillarX, 3.4, 0]} castShadow>
           <boxGeometry args={[0.85, 6.8, 0.85]} />
-          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.62} />
+          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.62} flatShading />
         </mesh>
         <mesh position={[pillarX, 3.4, 0]} castShadow>
           <boxGeometry args={[0.85, 6.8, 0.85]} />
-          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.62} />
+          <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.62} flatShading />
         </mesh>
         <mesh position={[0, 6.45, 0]} castShadow>
           <boxGeometry args={[pillarX * 2 + 1.2, 0.95, 1.1]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.42} metalness={0.68} />
+          <meshStandardMaterial color="#0f172a" roughness={0.42} metalness={0.68} flatShading />
         </mesh>
         {/* 5 Red FIA Start Lights */}
         {[-2.4, -1.2, 0, 1.2, 2.4].map((lx) => (
@@ -389,6 +390,7 @@ export function RacetrackStartGantry({
               emissive="#dc2626"
               emissiveIntensity={0.85}
               roughness={0.3}
+              flatShading
             />
           </mesh>
         ))}
@@ -408,7 +410,7 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
         <CuboidCollider args={[zone.r * 0.56, 0.35, zone.r * 0.56]} position={[0, -0.25, 0]} />
         <mesh position={[0, -0.18, 0]} receiveShadow>
           <boxGeometry args={[zone.r * 1.12, 0.65, zone.r * 1.12]} />
-          <meshStandardMaterial color="#686d73" roughness={0.88} metalness={0.08} />
+          <meshStandardMaterial color="#686d73" roughness={0.88} metalness={0.08} flatShading />
         </mesh>
 
         {(isDeepDive || isKHR3) && (
@@ -419,15 +421,15 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
 
             <mesh position={[-4.8, 3.1, 0]} castShadow receiveShadow>
               <boxGeometry args={[2.5, 6.4, 4.4]} />
-              <meshStandardMaterial color="#697075" roughness={0.78} metalness={0.16} />
+              <meshStandardMaterial color="#697075" roughness={0.78} metalness={0.16} flatShading />
             </mesh>
             <mesh position={[4.8, 3.1, 0]} castShadow receiveShadow>
               <boxGeometry args={[2.5, 6.4, 4.4]} />
-              <meshStandardMaterial color="#697075" roughness={0.78} metalness={0.16} />
+              <meshStandardMaterial color="#697075" roughness={0.78} metalness={0.16} flatShading />
             </mesh>
             <mesh position={[0, 6.25, 0]} castShadow receiveShadow>
               <boxGeometry args={[12.2, 2.6, 4.7]} />
-              <meshStandardMaterial color="#585f63" roughness={0.72} metalness={0.22} />
+              <meshStandardMaterial color="#585f63" roughness={0.72} metalness={0.22} flatShading />
             </mesh>
 
             <mesh position={[0, 5.05, 2.38]}>
@@ -436,6 +438,7 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
                 color={isDeepDive ? "#f59e0b" : "#ea580c"}
                 roughness={0.38}
                 metalness={0.62}
+                flatShading
               />
             </mesh>
           </group>
@@ -450,6 +453,7 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
                 roughness={0.76}
                 metalness={0.22}
                 side={THREE.DoubleSide}
+                flatShading
               />
             </mesh>
             <mesh position={[0, -2.8, 0]}>
@@ -460,15 +464,15 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
             <CuboidCollider args={[0.4, 2.8, 0.4]} position={[4.6, 2.8, 0]} />
             <mesh position={[-4.6, 2.8, 0]} castShadow>
               <boxGeometry args={[0.75, 5.6, 0.75]} />
-              <meshStandardMaterial color="#3c444c" roughness={0.45} metalness={0.68} />
+              <meshStandardMaterial color="#3c444c" roughness={0.45} metalness={0.68} flatShading />
             </mesh>
             <mesh position={[4.6, 2.8, 0]} castShadow>
               <boxGeometry args={[0.75, 5.6, 0.75]} />
-              <meshStandardMaterial color="#3c444c" roughness={0.45} metalness={0.68} />
+              <meshStandardMaterial color="#3c444c" roughness={0.45} metalness={0.68} flatShading />
             </mesh>
             <mesh position={[0, 5.45, 0]} castShadow>
               <boxGeometry args={[10.4, 0.65, 0.9]} />
-              <meshStandardMaterial color="#d97706" roughness={0.42} metalness={0.55} />
+              <meshStandardMaterial color="#d97706" roughness={0.42} metalness={0.55} flatShading />
             </mesh>
           </group>
         )}
@@ -482,23 +486,23 @@ export function ZoneStructure({ zone }: { zone: ZonePlacement }) {
 
             <mesh position={[-4.6, 2.1, 0]} castShadow receiveShadow>
               <boxGeometry args={[0.65, 4.2, 8.8]} />
-              <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.12} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.12} flatShading />
             </mesh>
             <mesh position={[4.6, 2.1, 0]} castShadow receiveShadow>
               <boxGeometry args={[0.65, 4.2, 8.8]} />
-              <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.12} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.78} metalness={0.12} flatShading />
             </mesh>
             <mesh position={[0, 2.1, -4.2]} castShadow receiveShadow>
               <boxGeometry args={[9.8, 4.2, 0.65]} />
-              <meshStandardMaterial color="#cbd5e1" roughness={0.8} metalness={0.12} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.8} metalness={0.12} flatShading />
             </mesh>
             <mesh position={[0, 3.65, 4.2]} castShadow>
               <boxGeometry args={[8.6, 0.9, 0.45]} />
-              <meshStandardMaterial color="#d97706" roughness={0.42} metalness={0.52} />
+              <meshStandardMaterial color="#d97706" roughness={0.42} metalness={0.52} flatShading />
             </mesh>
             <mesh position={[0, 4.35, 0]} castShadow receiveShadow>
               <boxGeometry args={[10.4, 0.55, 9.6]} />
-              <meshStandardMaterial color="#334155" roughness={0.58} metalness={0.35} />
+              <meshStandardMaterial color="#334155" roughness={0.58} metalness={0.35} flatShading />
             </mesh>
           </group>
         )}
@@ -576,22 +580,26 @@ export function HighwaySplitSigns({ signs }: { signs: readonly RoadSignInstance[
       color: "#94a3b8",
       roughness: 0.88,
       metalness: 0.05,
+      flatShading: true,
     });
     const steelMat = new THREE.MeshStandardMaterial({
       color: "#cbd5e1",
       roughness: 0.34,
       metalness: 0.78,
+      flatShading: true,
     });
     const backingMat = new THREE.MeshStandardMaterial({
       color: "#64748b",
       roughness: 0.52,
       metalness: 0.64,
+      flatShading: true,
     });
     const faceMat = new THREE.MeshStandardMaterial({
       color: "#ffffff",
       map: signTex,
       roughness: 0.22,
       metalness: 0.12,
+      flatShading: true,
     });
     const beaconMat = new THREE.MeshStandardMaterial({
       color: "#f59e0b",
@@ -599,6 +607,7 @@ export function HighwaySplitSigns({ signs }: { signs: readonly RoadSignInstance[
       emissiveIntensity: 0.85,
       roughness: 0.18,
       metalness: 0.1,
+      flatShading: true,
     });
 
     return {

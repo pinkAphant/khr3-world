@@ -1,7 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, RigidBody, useRapier, type RapierRigidBody } from "@react-three/rapier";
+import {
+  CuboidCollider,
+  RigidBody,
+  useAfterPhysicsStep,
+  useBeforePhysicsStep,
+  useRapier,
+  type RapierRigidBody,
+} from "@react-three/rapier";
 import { cloneKhrBundle, type KhrAssetBundle } from "@khr3/core";
 import type { KhrAssemblyHandle } from "@khr3/core/react";
 import { KhrVehicle, type KhrVehicleJointsHandle } from "@khr3/core/vehicle";
@@ -52,6 +59,7 @@ import {
   createMathCarTemplateBundle,
 } from "../core/mathCar";
 import { getPlanetoidSpecs } from "../core/planetoids";
+import { applyKolmoFlatStyle } from "../core/siloLoader";
 import { evaluateWaveDisplacement, stepWatercraftHydrodynamics } from "../core/water";
 import {
   PeerMeta,
@@ -202,6 +210,11 @@ function CombatFxLayer({ fxRef }: { fxRef: React.MutableRefObject<CombatFxHandle
     };
   }, [fxRef, slots, sparkMat, tracerMat]);
 
+  const slotsRef = useRef<SparkSlot[]>(slots);
+  slotsRef.current = slots;
+  const tracerMatRef = useRef<THREE.MeshBasicMaterial>(tracerMat);
+  tracerMatRef.current = tracerMat;
+
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.05);
     if (tracerRef.current && tracerRef.current.visible) {
@@ -209,15 +222,16 @@ function CombatFxLayer({ fxRef }: { fxRef: React.MutableRefObject<CombatFxHandle
       if (tracerAgeRef.current >= 0.085) {
         tracerRef.current.visible = false;
       } else {
-        tracerMat.opacity = Math.max(0, 0.92 * (1 - tracerAgeRef.current / 0.085));
+        tracerMatRef.current.opacity = Math.max(0, 0.92 * (1 - tracerAgeRef.current / 0.085));
       }
     }
 
     const mesh = instRef.current;
     if (!mesh) return;
+    const pool = slotsRef.current;
     let dirty = false;
     for (let i = 0; i < SPARK_POOL_SIZE; i++) {
-      const s = slots[i];
+      const s = pool[i];
       if (!s.active) continue;
       dirty = true;
       s.age += dt;
@@ -310,7 +324,9 @@ export interface CraftRegistryEntry {
 
 function resolveGarageBaseBundle(chassisId: string): KhrAssetBundle {
   if (chassisId !== "gt380" && chassisId in CAR_RECIPE_PRESETS) {
-    return compileKolmogorovRecipeBundle(chassisId);
+    const recipeBundle = compileKolmogorovRecipeBundle(chassisId);
+    applyKolmoFlatStyle(recipeBundle.scene);
+    return recipeBundle;
   }
   return createMathCarTemplateBundle();
 }
@@ -320,6 +336,7 @@ function PersistentGarageCar({
   rotY,
   setupId,
   chassisId,
+  enableCustomGravity,
   craftRegistry,
   brakeMatRef,
   reverseMatRef,
@@ -328,6 +345,7 @@ function PersistentGarageCar({
   rotY: number;
   setupId: GarageSetupPresetId;
   chassisId: string;
+  enableCustomGravity: boolean;
   craftRegistry: Map<string, CraftRegistryEntry>;
   brakeMatRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>;
   reverseMatRef: React.MutableRefObject<THREE.MeshStandardMaterial | null>;
@@ -418,7 +436,7 @@ function PersistentGarageCar({
       bundle={tuned.bundle}
       position={position}
       rotation={[0, rotY, 0]}
-      enableCustomGravity
+      enableCustomGravity={enableCustomGravity}
       gravityDirLerpSpeed={8}
       canSleep={false}
     />
@@ -429,10 +447,12 @@ function PersistentGarageCar({
 function PersistentHangarVtol({
   position,
   rotY,
+  enableCustomGravity,
   craftRegistry,
 }: {
   position: [number, number, number];
   rotY: number;
+  enableCustomGravity: boolean;
   craftRegistry: Map<string, CraftRegistryEntry>;
 }) {
   const vehicleRef = useRef<EcctrlVehicleHandle | null>(null);
@@ -487,7 +507,7 @@ function PersistentHangarVtol({
       bundle={bundle}
       position={position}
       rotation={[0, rotY, 0]}
-      enableCustomGravity
+      enableCustomGravity={enableCustomGravity}
       gravityDirLerpSpeed={8}
       canSleep={false}
     />
@@ -513,12 +533,19 @@ function PersistentMarinaBoat({
   boatEntitiesRef: React.MutableRefObject<Map<string, Entity>>;
 }) {
   const rbRef = useRef<RapierRigidBody | null>(null);
+  const initPoseRef = useRef({ position, rotY });
+  initPoseRef.current = { position, rotY };
   const bundle = useMemo(
     () => cloneKhrBundle(sourceBundle ?? createMarinaSpeedboatBundle()),
     [sourceBundle],
   );
 
+  const attachBoatBodyRef = useCallback((inst: RapierRigidBody | null) => {
+    rbRef.current = inst;
+  }, []);
+
   useEffect(() => {
+    const { position: initPos, rotY: initYaw } = initPoseRef.current;
     const ent = ecsWorld.spawn(
       VehicleTrait({
         id,
@@ -535,13 +562,13 @@ function PersistentMarinaBoat({
         autoBoarded: false,
       }),
       TransformTrait({
-        x: position[0],
-        y: position[1],
-        z: position[2],
+        x: initPos[0],
+        y: initPos[1],
+        z: initPos[2],
         qx: 0,
-        qy: Math.sin(rotY * 0.5),
+        qy: Math.sin(initYaw * 0.5),
         qz: 0,
-        qw: Math.cos(rotY * 0.5),
+        qw: Math.cos(initYaw * 0.5),
       }),
       VelocityTrait,
       VehicleTelemetryTrait,
@@ -564,11 +591,11 @@ function PersistentMarinaBoat({
       boatEntitiesRef.current.delete(id);
       if (ent.isAlive()) ent.destroy();
     };
-  }, [id, label, bundle, craftRegistry, boatEntitiesRef, position, rotY]);
+  }, [id, label, bundle, craftRegistry, boatEntitiesRef]);
 
   return (
     <RigidBody
-      ref={rbRef}
+      ref={attachBoatBodyRef}
       position={position}
       rotation={[0, rotY, 0]}
       colliders={false}
@@ -589,10 +616,12 @@ function PersistentMarinaBoat({
 function PersistentCustomKhrVehicle({
   entry,
   origin,
+  enableCustomGravity,
   craftRegistry,
 }: {
   entry: CustomSiloEntry;
   origin: [number, number, number];
+  enableCustomGravity: boolean;
   craftRegistry: Map<string, CraftRegistryEntry>;
 }) {
   const vehicleRef = useRef<EcctrlVehicleHandle | null>(null);
@@ -652,7 +681,7 @@ function PersistentCustomKhrVehicle({
       jointsRef={handleJointsRef}
       bundle={bundle}
       position={pos}
-      enableCustomGravity
+      enableCustomGravity={enableCustomGravity}
       gravityDirLerpSpeed={8}
       canSleep={false}
     />
@@ -661,10 +690,12 @@ function PersistentCustomKhrVehicle({
 
 function RemotePeerAvatar({ entity }: { entity: Entity }) {
   const groupRef = useRef<THREE.Group>(null);
+  const entityRef = useRef<Entity>(entity);
+  entityRef.current = entity;
   const meta = entity.get(PeerMeta);
 
   useFrame((_, dt) => {
-    const pose = entity.get(PeerPose);
+    const pose = entityRef.current.get(PeerPose);
     if (!pose || !groupRef.current) return;
     const lerp = 1 - Math.exp(-14 * dt);
     pose.x += (pose.tx - pose.x) * lerp;
@@ -731,13 +762,10 @@ export function PlayerRig({
   const garageChassisId = useEditorStore((s) => s.garageChassisId);
   const customSilos = useEditorStore((s) => s.customSilos);
   const siloWarpNonce = useEditorStore((s) => s.siloWarpNonce);
-  const replayState = useEditorStore((s) => s.replayState);
 
   const setPilotedCraft = useEditorStore((s) => s.setPilotedCraft);
   const setEquippedHandheld = useEditorStore((s) => s.setEquippedHandheld);
   const setReplayStatus = useEditorStore((s) => s.setReplayStatus);
-  const setMode = useEditorStore((s) => s.setMode);
-  const setActiveChunkZ = useEditorStore((s) => s.setActiveChunkZ);
 
   const { rapier, world: rapierWorld } = useRapier();
   const { camera, gl, invalidate } = useThree();
@@ -1443,68 +1471,75 @@ export function PlayerRig({
     };
   }, [tool, gl, invalidate, triggerHandheldAction]);
 
-  useFrame((state, dt) => {
-    const now = performance.now();
-    const nowSec = now * 0.001;
-    const frameDt = Math.min(dt, 0.05);
+  // Imperative refs for Rapier step hooks & useFrame (zero reactive closure captures in loops)
+  const rapierRef = useRef(rapier);
+  rapierRef.current = rapier;
+  const rapierWorldRef = useRef(rapierWorld);
+  rapierWorldRef.current = rapierWorld;
+  const rapierRayRef = useRef(rapierRay);
+  rapierRayRef.current = rapierRay;
+  const spawnPointRef = useRef(spawnPoint);
+  spawnPointRef.current = spawnPoint;
+  const portalPoseRef = useRef(portalPose);
+  portalPoseRef.current = portalPose;
+  const planetSpecsRef = useRef(planetSpecs);
+  planetSpecsRef.current = planetSpecs;
+  const planetOceanSpecRef = useRef(planetOceanSpec);
+  planetOceanSpecRef.current = planetOceanSpec;
+  const activeHandheldIsMeleeRef = useRef(activeHandheldIsMelee);
+  activeHandheldIsMeleeRef.current = activeHandheldIsMelee;
+  const physicsClockRef = useRef(0);
 
-    if (tool !== "play") {
-      if (now - lastNetSendRef.current > 100) {
-        lastNetSendRef.current = now;
-        netRef.current.sendPose(
-          [
-            Number((camera.position.x * 0.25).toFixed(2)),
-            6,
-            Number((camera.position.z * 0.25).toFixed(2)),
-          ],
-          Number(camera.rotation.y.toFixed(2)),
-        );
-      }
-      return;
-    }
+  // Step movement commands, watercraft hydrodynamics, and planetary-only boat gravity strictly inside Rapier's fixed physics tick
+  useBeforePhysicsStep((world) => {
+    const st = useEditorStore.getState();
+    const stepDt = world.timestep;
+    if (st.tool !== "play" || st.replayState === "playing" || !(stepDt > 0)) return;
 
-    // 1. Replay Scrubbing Override when replayState === "playing"
-    if (replayState === "playing" && replayRef.current.durationSec > 0.05) {
-      replayCursorRef.current += frameDt;
-      if (replayCursorRef.current > replayRef.current.durationSec) {
-        replayCursorRef.current = 0;
-      }
-      replayRef.current.applyToWorld(ecsWorld, rapierWorld, replayCursorRef.current);
-      const deci = Math.floor(replayCursorRef.current * 10);
-      if (deci !== lastReplayDeciSecRef.current && vehicleTelemetrySink.replayTimeEl) {
-        lastReplayDeciSecRef.current = deci;
-        vehicleTelemetrySink.replayTimeEl.textContent = `${(deci * 0.1).toFixed(1)}s / ${replayRef.current.durationSec.toFixed(1)}s`;
-      }
-    }
-
+    physicsClockRef.current += stepDt;
     const k = keysRef.current;
-    const xfStore = getStore(ecsWorld, TransformTrait);
-    const velStore = getStore(ecsWorld, VelocityTrait);
     const { applyGravityField, gravityField } = useCustomGravity.getState();
 
-    // 2. Step ALL Persistent Craft (piloted gets active input; parked craft hold brakes or bob on waves!)
+    if (st.pilotedCraftId === "foot") {
+      const chr = ecctrlRef.current;
+      if (chr && chr.body && chr.body.isValid()) {
+        if (!chr.body.isEnabled()) chr.body.setEnabled(true);
+        chr.setMovement({
+          forward: k.forward,
+          backward: k.backward,
+          leftward: k.leftward,
+          rightward: k.rightward,
+          run: k.run,
+          jump: k.jump,
+        });
+      }
+    }
+
     for (const [craftId, entry] of craftRegistryRef.current.entries()) {
-      const isPiloted = pilotedCraftId === craftId && replayState !== "playing";
+      const isPiloted = st.pilotedCraftId === craftId;
 
       if (entry.silo === "marina") {
         const rb = entry.getBody();
         if (!rb || !rb.isValid() || !(rb.mass() > 25)) continue;
-        applyGravityField(rb, Math.min(dt, 1 / 30));
-        const tr = rb.translation();
-        const rot = rb.rotation();
-        const lv = rb.linvel();
 
+        // Only apply custom radial gravity on multi-planetoid topology; planar worlds use Rapier's native [0, -9.81, 0] solver!
+        if (st.mode === "planet") {
+          applyGravityField(rb, stepDt);
+        }
+
+        const tr = rb.translation();
         let activeWaterY = WATER_LEVEL;
-        if (mode === "island") {
+        if (st.mode === "island") {
           if (Math.hypot(tr.x + 880, tr.z - 360) < 540 && tr.y > 40) {
             activeWaterY = LAKE_WATER_LEVEL;
           } else if (Math.hypot(tr.x - 920, tr.z - 540) < 220 && tr.y > 5) {
             activeWaterY = OASIS_WATER_LEVEL;
           }
         }
+        const oceanSpec = planetOceanSpecRef.current;
         const waterSpec =
-          mode === "planet" && planetOceanSpec
-            ? planetOceanSpec
+          st.mode === "planet" && oceanSpec
+            ? oceanSpec
             : { kind: "planar" as const, levelY: activeWaterY, densityKgM3: 1025 };
 
         stepWatercraftHydrodynamics(
@@ -1518,25 +1553,9 @@ export function PlayerRig({
             : { throttle: 0, steer: 0, boost: false },
           gravityField,
           waterSpec,
-          state.clock.elapsedTime,
-          Math.min(dt, 1 / 30),
+          physicsClockRef.current,
+          stepDt,
         );
-
-        const boatEnt = boatEntitiesRef.current.get(craftId);
-        if (boatEnt && boatEnt.isAlive()) {
-          const { entityId } = unpackEntity(boatEnt);
-          xfStore.x[entityId] = tr.x;
-          xfStore.y[entityId] = tr.y;
-          xfStore.z[entityId] = tr.z;
-          xfStore.qx[entityId] = rot.x;
-          xfStore.qy[entityId] = rot.y;
-          xfStore.qz[entityId] = rot.z;
-          xfStore.qw[entityId] = rot.w;
-          velStore.vx[entityId] = lv.x;
-          velStore.vy[entityId] = lv.y;
-          velStore.vz[entityId] = lv.z;
-          velStore.speedKmh[entityId] = Math.hypot(lv.x, lv.y, lv.z) * 3.6;
-        }
         continue;
       }
 
@@ -1567,8 +1586,37 @@ export function PlayerRig({
         });
       }
     }
+  });
 
-    // Sync all Koota VehicleTrait transforms so KolmoSceneReplay captures every craft smoothly
+  // Sync post-step Rapier rigid-body state into Koota ECS traits & KolmoSceneReplay
+  useAfterPhysicsStep(() => {
+    const st = useEditorStore.getState();
+    if (st.tool !== "play" || st.replayState === "playing") return;
+
+    const xfStore = getStore(ecsWorld, TransformTrait);
+    const velStore = getStore(ecsWorld, VelocityTrait);
+
+    for (const [craftId, boatEnt] of boatEntitiesRef.current.entries()) {
+      if (!boatEnt.isAlive()) continue;
+      const rb = craftRegistryRef.current.get(craftId)?.getBody();
+      if (!rb || !rb.isValid()) continue;
+      const tr = rb.translation();
+      const rot = rb.rotation();
+      const lv = rb.linvel();
+      const { entityId } = unpackEntity(boatEnt);
+      xfStore.x[entityId] = tr.x;
+      xfStore.y[entityId] = tr.y;
+      xfStore.z[entityId] = tr.z;
+      xfStore.qx[entityId] = rot.x;
+      xfStore.qy[entityId] = rot.y;
+      xfStore.qz[entityId] = rot.z;
+      xfStore.qw[entityId] = rot.w;
+      velStore.vx[entityId] = lv.x;
+      velStore.vy[entityId] = lv.y;
+      velStore.vz[entityId] = lv.z;
+      velStore.speedKmh[entityId] = Math.hypot(lv.x, lv.y, lv.z) * 3.6;
+    }
+
     ecsWorld.query(VehicleTrait, TransformTrait, VelocityTrait).updateEach(([v, xf, vel]) => {
       if (!v.handle || !v.handle.body || !v.handle.body.isValid()) return;
       const tr = v.handle.body.translation();
@@ -1587,55 +1635,99 @@ export function PlayerRig({
       vel.speedKmh = Math.hypot(lv.x, lv.y, lv.z) * 3.6;
     });
 
-    // 3. Determine Active Subject & Update Telemetry + Handheld Combat Kinematics
+    const chr = ecctrlRef.current;
+    const aEnt = actorEntity.current;
+    if (chr && chr.body && chr.body.isValid() && aEnt && aEnt.isAlive()) {
+      const tr = chr.body.translation();
+      const rr = chr.body.rotation();
+      const lv = chr.body.linvel();
+      const { entityId } = unpackEntity(aEnt);
+      xfStore.x[entityId] = tr.x;
+      xfStore.y[entityId] = tr.y;
+      xfStore.z[entityId] = tr.z;
+      xfStore.qx[entityId] = rr.x;
+      xfStore.qy[entityId] = rr.y;
+      xfStore.qz[entityId] = rr.z;
+      xfStore.qw[entityId] = rr.w;
+      velStore.vx[entityId] = lv.x;
+      velStore.vy[entityId] = lv.y;
+      velStore.vz[entityId] = lv.z;
+      velStore.speedKmh[entityId] = Math.hypot(lv.x, lv.y, lv.z) * 3.6;
+    }
+
+    if (st.replayState === "recording") {
+      const recElapsed = Math.max(0, performance.now() * 0.001 - replayRecordStartRef.current);
+      replayRef.current.captureWorld(ecsWorld, recElapsed);
+      const deci = Math.floor(recElapsed * 10);
+      if (deci !== lastReplayDeciSecRef.current && vehicleTelemetrySink.replayTimeEl) {
+        lastReplayDeciSecRef.current = deci;
+        vehicleTelemetrySink.replayTimeEl.textContent = `Rec ${(deci * 0.1).toFixed(1)}s`;
+      }
+    }
+  });
+
+  useFrame((state, dt) => {
+    const st = useEditorStore.getState();
+    const cam = state.camera;
+    const now = performance.now();
+    const nowSec = now * 0.001;
+    const frameDt = Math.min(dt, 0.05);
+
+    if (st.tool !== "play") {
+      if (now - lastNetSendRef.current > 100) {
+        lastNetSendRef.current = now;
+        netRef.current.sendPose(
+          [
+            Number((cam.position.x * 0.25).toFixed(2)),
+            6,
+            Number((cam.position.z * 0.25).toFixed(2)),
+          ],
+          Number(cam.rotation.y.toFixed(2)),
+        );
+      }
+      return;
+    }
+
+    const rWorld = rapierWorldRef.current;
+    const rRay = rapierRayRef.current;
+    const rModule = rapierRef.current;
+
+    // 1. Replay Scrubbing Override when replayState === "playing"
+    if (st.replayState === "playing" && replayRef.current.durationSec > 0.05) {
+      replayCursorRef.current += frameDt;
+      if (replayCursorRef.current > replayRef.current.durationSec) {
+        replayCursorRef.current = 0;
+      }
+      replayRef.current.applyToWorld(ecsWorld, rWorld, replayCursorRef.current);
+      const deci = Math.floor(replayCursorRef.current * 10);
+      if (deci !== lastReplayDeciSecRef.current && vehicleTelemetrySink.replayTimeEl) {
+        lastReplayDeciSecRef.current = deci;
+        vehicleTelemetrySink.replayTimeEl.textContent = `${(deci * 0.1).toFixed(1)}s / ${replayRef.current.durationSec.toFixed(1)}s`;
+      }
+    }
+
+    const k = keysRef.current;
+
+    // 2. Determine Active Subject & Update Telemetry + Handheld Combat Kinematics
     let activePos: THREE.Vector3 | null = null;
     let activeUp: THREE.Vector3 | null = null;
     let activeBody: RapierRigidBody | null = null;
 
-    if (pilotedCraftId === "foot") {
+    if (st.pilotedCraftId === "foot") {
       const chr = ecctrlRef.current;
       if (!chr || !chr.body || !chr.body.isValid()) return;
       if (!chr.body.isEnabled()) chr.body.setEnabled(true);
 
-      if (replayState !== "playing") {
-        chr.setMovement({
-          forward: k.forward,
-          backward: k.backward,
-          leftward: k.leftward,
-          rightward: k.rightward,
-          run: k.run,
-          jump: k.jump,
-        });
-      }
-
       const tr = chr.body.translation();
       const rr = chr.body.rotation();
-      const lv = chr.body.linvel();
       _activePosVec.set(tr.x, tr.y, tr.z);
       activePos = _activePosVec;
       activeUp = chr.upAxis;
       activeBody = chr.body;
 
-      // Sync Koota ActorTrait Transform & Velocity for KolmoSceneReplay
-      const aEnt = actorEntity.current;
-      if (aEnt && aEnt.isAlive()) {
-        const { entityId } = unpackEntity(aEnt);
-        xfStore.x[entityId] = tr.x;
-        xfStore.y[entityId] = tr.y;
-        xfStore.z[entityId] = tr.z;
-        xfStore.qx[entityId] = rr.x;
-        xfStore.qy[entityId] = rr.y;
-        xfStore.qz[entityId] = rr.z;
-        xfStore.qw[entityId] = rr.w;
-        velStore.vx[entityId] = lv.x;
-        velStore.vy[entityId] = lv.y;
-        velStore.vz[entityId] = lv.z;
-        velStore.speedKmh[entityId] = Math.hypot(lv.x, lv.y, lv.z) * 3.6;
-      }
-
       // Handheld Armory Recoil OR Melee 3-Phase Swing Kinematics + Active Cleave Fan
       if (handSocketRef.current) {
-        if (activeHandheldIsMelee) {
+        if (activeHandheldIsMeleeRef.current) {
           const elapsed = nowSec - meleeTriggerClockRef.current;
           const pose = evaluateMeleeSwingKinematics(elapsed);
           handSocketRef.current.position.set(...pose.handOffset);
@@ -1643,8 +1735,7 @@ export function PlayerRig({
 
           if (pose.activeHitWindow) {
             _uprightQuat.set(rr.x, rr.y, rr.z, rr.w);
-            // Explorer faces along character body forward; sweep 5-ray cleave fan across front arc
-            camera.getWorldDirection(_shotDir);
+            cam.getWorldDirection(_shotDir);
             _shotDir.projectOnPlane(_smoothedUp);
             if (_shotDir.lengthSq() < 1e-4) _shotDir.set(0, 0, 1);
             _shotDir.normalize();
@@ -1652,14 +1743,14 @@ export function PlayerRig({
 
             for (let ri = -2; ri <= 2; ri++) {
               _fanDir.copy(_shotDir).applyAxisAngle(_smoothedUp, ri * 0.24);
-              rapierRay.origin.x = _shotOrigin.x;
-              rapierRay.origin.y = _shotOrigin.y;
-              rapierRay.origin.z = _shotOrigin.z;
-              rapierRay.dir.x = _fanDir.x;
-              rapierRay.dir.y = _fanDir.y;
-              rapierRay.dir.z = _fanDir.z;
-              const hit = rapierWorld.castRayAndGetNormal(
-                rapierRay,
+              rRay.origin.x = _shotOrigin.x;
+              rRay.origin.y = _shotOrigin.y;
+              rRay.origin.z = _shotOrigin.z;
+              rRay.dir.x = _fanDir.x;
+              rRay.dir.y = _fanDir.y;
+              rRay.dir.z = _fanDir.z;
+              const hit = rWorld.castRayAndGetNormal(
+                rRay,
                 2.55,
                 true,
                 undefined,
@@ -1734,7 +1825,7 @@ export function PlayerRig({
         vehicleTelemetrySink.speedEl.textContent = `${walkKmh} km/h`;
       }
     } else {
-      const craft = craftRegistryRef.current.get(pilotedCraftId);
+      const craft = craftRegistryRef.current.get(st.pilotedCraftId);
       const rb = craft?.getBody();
       if (!craft || !rb || !rb.isValid()) return;
 
@@ -1744,8 +1835,12 @@ export function PlayerRig({
       activeBody = rb;
 
       if (craft.silo === "marina") {
-        const g = gravityField(_activePosVec);
-        lastActiveUpRef.current.copy(g).normalize().negate();
+        if (st.mode === "planet") {
+          const g = useCustomGravity.getState().gravityField(_activePosVec);
+          lastActiveUpRef.current.copy(g).normalize().negate();
+        } else {
+          lastActiveUpRef.current.set(0, 1, 0);
+        }
         activeUp = lastActiveUpRef.current;
 
         const lv = rb.linvel();
@@ -1807,7 +1902,7 @@ export function PlayerRig({
           }
 
           const arid =
-            mode === "island" && Math.hypot(tr.x - 920, tr.z - 540) < 620 ? 0.85 : 0;
+            st.mode === "island" && Math.hypot(tr.x - 920, tr.z - 540) < 620 ? 0.85 : 0;
           const surfId = resolveWorldSurfacePreset({
             altitudeY: tr.y,
             onRoad: Math.abs(tr.y - floorSamplerRef.current(tr.x, tr.z)) < 0.75 && tr.y < 145,
@@ -1830,23 +1925,12 @@ export function PlayerRig({
       }
     }
 
-    // 4. Record Koota ECS snapshot into KolmoSceneReplay when recording
-    if (replayState === "recording") {
-      const recElapsed = Math.max(0, nowSec - replayRecordStartRef.current);
-      replayRef.current.captureWorld(ecsWorld, recElapsed);
-      const deci = Math.floor(recElapsed * 10);
-      if (deci !== lastReplayDeciSecRef.current && vehicleTelemetrySink.replayTimeEl) {
-        lastReplayDeciSecRef.current = deci;
-        vehicleTelemetrySink.replayTimeEl.textContent = `Rec ${(deci * 0.1).toFixed(1)}s`;
-      }
-    }
-
     if (!activePos || !activeUp || !activeBody) return;
 
     lastActivePosRef.current.copy(activePos);
     lastActiveUpRef.current.copy(activeUp);
 
-    if (mode === "planet") {
+    if (st.mode === "planet") {
       _smoothedUp.lerp(activeUp, 1 - Math.exp(-8 * frameDt)).normalize();
     } else {
       _smoothedUp.set(0, 1, 0);
@@ -1857,15 +1941,16 @@ export function PlayerRig({
       cameraTraumaRef.current = Math.max(0, cameraTraumaRef.current - frameDt * 2.8);
     }
     const shakeMag = cameraTraumaRef.current * cameraTraumaRef.current * 0.09;
+    const pSpecs = planetSpecsRef.current;
 
-    // 5. Camera Framing & Anti-Subterranean Spring-Arm Guard
-    if (pilotedCraftId === "foot") {
+    // 3. Camera Framing & Anti-Subterranean Spring-Arm Guard
+    if (st.pilotedCraftId === "foot") {
       if (camCtrlRef.current) {
         camCtrlRef.current.setUp(_smoothedUp);
         _camTarget.copy(activePos).addScaledVector(_smoothedUp, 0.92);
 
         const needFootSnap =
-          !initializedCamRef.current || camera.position.distanceToSquared(_camTarget) > 900;
+          !initializedCamRef.current || cam.position.distanceToSquared(_camTarget) > 900;
 
         if (needFootSnap) {
           initializedCamRef.current = true;
@@ -1883,11 +1968,11 @@ export function PlayerRig({
             .addScaledVector(_camTangentZ, -4.8)
             .addScaledVector(_camTangentX, -0.58);
 
-          if (mode === "planet") {
-            clampCameraOutsidePlanetoids(_camPos, planetSpecs, 1.5);
+          if (st.mode === "planet") {
+            clampCameraOutsidePlanetoids(_camPos, pSpecs, 1.5);
           } else {
             const minFloor = evaluateSafePlanarCameraFloor(
-              mode,
+              st.mode,
               _camPos.x,
               _camPos.z,
               floorSamplerRef.current,
@@ -1896,8 +1981,8 @@ export function PlayerRig({
             if (_camPos.y < minFloor) _camPos.y = minFloor;
           }
 
-          camera.position.copy(_camPos);
-          camera.lookAt(_camTarget);
+          cam.position.copy(_camPos);
+          cam.lookAt(_camTarget);
           void camCtrlRef.current.setLookAt(
             _camPos.x,
             _camPos.y,
@@ -1912,49 +1997,49 @@ export function PlayerRig({
           void camCtrlRef.current.moveTo(_camTarget.x, _camTarget.y, _camTarget.z, false);
         }
 
-        _rayDir.subVectors(camera.position, _camTarget);
+        _rayDir.subVectors(cam.position, _camTarget);
         const rayLen = _rayDir.length();
         if (rayLen > 0.35) {
           _rayDir.multiplyScalar(1 / rayLen);
-          rapierRay.origin.x = _camTarget.x;
-          rapierRay.origin.y = _camTarget.y;
-          rapierRay.origin.z = _camTarget.z;
-          rapierRay.dir.x = _rayDir.x;
-          rapierRay.dir.y = _rayDir.y;
-          rapierRay.dir.z = _rayDir.z;
-          const hit = rapierWorld.castRay(
-            rapierRay,
+          rRay.origin.x = _camTarget.x;
+          rRay.origin.y = _camTarget.y;
+          rRay.origin.z = _camTarget.z;
+          rRay.dir.x = _rayDir.x;
+          rRay.dir.y = _rayDir.y;
+          rRay.dir.z = _rayDir.z;
+          const hit = rWorld.castRay(
+            rRay,
             rayLen,
             true,
-            rapier.QueryFilterFlags.ONLY_FIXED,
+            rModule.QueryFilterFlags.ONLY_FIXED,
           );
           if (hit && hit.timeOfImpact < rayLen) {
-            camera.position
+            cam.position
               .copy(_camTarget)
               .addScaledVector(_rayDir, Math.max(1.2, hit.timeOfImpact - 0.35));
           }
         }
         if (shakeMag > 1e-4) {
-          camera.position.y += Math.sin(now * 0.065) * shakeMag;
+          cam.position.y += Math.sin(now * 0.065) * shakeMag;
         }
-        if (mode === "planet") {
-          clampCameraOutsidePlanetoids(camera.position, planetSpecs, 1.35);
+        if (st.mode === "planet") {
+          clampCameraOutsidePlanetoids(cam.position, pSpecs, 1.35);
         } else {
           const minFootFloor = evaluateSafePlanarCameraFloor(
-            mode,
-            camera.position.x,
-            camera.position.z,
+            st.mode,
+            cam.position.x,
+            cam.position.z,
             floorSamplerRef.current,
             1.3,
           );
-          if (camera.position.y < minFootFloor) {
-            camera.position.y = minFootFloor;
+          if (cam.position.y < minFootFloor) {
+            cam.position.y = minFootFloor;
           }
         }
       }
     } else {
-      const isCar = driveMode === "car";
-      const isFlight = driveMode === "flight";
+      const isCar = st.driveMode === "car";
+      const isFlight = st.driveMode === "flight";
       const rot = activeBody.rotation();
       _uprightQuat.set(rot.x, rot.y, rot.z, rot.w);
       _camTangentZ.set(0, 0, 1).applyQuaternion(_uprightQuat).projectOnPlane(_smoothedUp);
@@ -1977,9 +2062,9 @@ export function PlayerRig({
           .copy(activePos)
           .addScaledVector(_smoothedUp, isCar ? 0.86 : isFlight ? 0.88 : 1.06)
           .addScaledVector(_camTangentZ, 16.0);
-        camera.position.copy(_camPos);
-        camera.up.copy(_smoothedUp);
-        camera.lookAt(_camTarget);
+        cam.position.copy(_camPos);
+        cam.up.copy(_smoothedUp);
+        cam.lookAt(_camTarget);
       } else {
         if (Math.abs(orbitYawRef.current) > 1e-5) {
           _camTangentZ.applyAxisAngle(_smoothedUp, orbitYawRef.current);
@@ -1998,17 +2083,17 @@ export function PlayerRig({
         const rayLen = _rayDir.length();
         if (rayLen > 0.25) {
           _rayDir.multiplyScalar(1 / rayLen);
-          rapierRay.origin.x = _rayAnchor.x;
-          rapierRay.origin.y = _rayAnchor.y;
-          rapierRay.origin.z = _rayAnchor.z;
-          rapierRay.dir.x = _rayDir.x;
-          rapierRay.dir.y = _rayDir.y;
-          rapierRay.dir.z = _rayDir.z;
-          const hit = rapierWorld.castRay(
-            rapierRay,
+          rRay.origin.x = _rayAnchor.x;
+          rRay.origin.y = _rayAnchor.y;
+          rRay.origin.z = _rayAnchor.z;
+          rRay.dir.x = _rayDir.x;
+          rRay.dir.y = _rayDir.y;
+          rRay.dir.z = _rayDir.z;
+          const hit = rWorld.castRay(
+            rRay,
             rayLen,
             true,
-            rapier.QueryFilterFlags.ONLY_FIXED,
+            rModule.QueryFilterFlags.ONLY_FIXED,
           );
           if (hit && hit.timeOfImpact < rayLen) {
             _camPos
@@ -2017,11 +2102,11 @@ export function PlayerRig({
           }
         }
 
-        if (mode === "planet") {
-          clampCameraOutsidePlanetoids(_camPos, planetSpecs, 1.65);
+        if (st.mode === "planet") {
+          clampCameraOutsidePlanetoids(_camPos, pSpecs, 1.65);
         } else {
           const minGoalFloor = evaluateSafePlanarCameraFloor(
-            mode,
+            st.mode,
             _camPos.x,
             _camPos.z,
             floorSamplerRef.current,
@@ -2037,61 +2122,65 @@ export function PlayerRig({
           .addScaledVector(_camTangentZ, isCar ? 3.6 : 4.4)
           .addScaledVector(_smoothedUp, isCar ? 0.72 : 0.92);
 
-        if (!initializedCamRef.current || camera.position.distanceToSquared(_camPos) > 625) {
+        if (!initializedCamRef.current || cam.position.distanceToSquared(_camPos) > 625) {
           initializedCamRef.current = true;
-          camera.position.copy(_camPos);
+          cam.position.copy(_camPos);
           _dampedLookTarget.copy(_camTarget);
         } else {
-          camera.position.lerp(_camPos, 1 - Math.exp(-10.5 * frameDt));
+          cam.position.lerp(_camPos, 1 - Math.exp(-10.5 * frameDt));
           _dampedLookTarget.lerp(_camTarget, 1 - Math.exp(-14.0 * frameDt));
         }
 
-        if (mode === "planet") {
-          clampCameraOutsidePlanetoids(camera.position, planetSpecs, 1.45);
+        if (st.mode === "planet") {
+          clampCameraOutsidePlanetoids(cam.position, pSpecs, 1.45);
         } else {
           const postFloor = evaluateSafePlanarCameraFloor(
-            mode,
-            camera.position.x,
-            camera.position.z,
+            st.mode,
+            cam.position.x,
+            cam.position.z,
             floorSamplerRef.current,
             1.3,
           );
-          if (camera.position.y < postFloor) {
-            camera.position.y = postFloor;
+          if (cam.position.y < postFloor) {
+            cam.position.y = postFloor;
           }
         }
 
-        camera.up.copy(_smoothedUp);
-        camera.lookAt(_dampedLookTarget);
+        cam.up.copy(_smoothedUp);
+        cam.lookAt(_dampedLookTarget);
       }
     }
 
     // Island North Causeway Portal -> Warp straight into Infinite Procedural Highway
+    const pPose = portalPoseRef.current;
     if (
-      mode === "island" &&
-      portalPose &&
+      st.mode === "island" &&
+      pPose &&
       now - portalCooldownRef.current > 2000 &&
-      Math.hypot(activePos.x - portalPose.pos[0], activePos.z - portalPose.pos[2]) < 6.0
+      Math.hypot(activePos.x - pPose.pos[0], activePos.z - pPose.pos[2]) < 6.0
     ) {
       portalCooldownRef.current = now;
-      setMode("highway");
+      st.setMode("highway");
       return;
     }
 
-    if (mode === "highway") {
+    if (st.mode === "highway") {
       const currentCz = Math.floor(activePos.z / CHUNK_SIZE);
-      setActiveChunkZ(currentCz);
+      if (currentCz !== st.activeChunkZ) {
+        st.setActiveChunkZ(currentCz);
+      }
     }
 
     // Abyss safety respawn
-    if (mode !== "planet" && activePos.y < -32) {
+    const sp = spawnPointRef.current;
+    if (st.mode !== "planet" && activePos.y < -32) {
       activeBody.setTranslation(
-        { x: spawnPoint[0], y: spawnPoint[1] + 2.5, z: spawnPoint[2] },
+        { x: sp[0], y: sp[1] + 2.5, z: sp[2] },
         true,
       );
       activeBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
       activeBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      craftRegistryRef.current.get(pilotedCraftId)?.getJointsHandle()?.syncBodiesToParent();
+      craftRegistryRef.current.get(st.pilotedCraftId)?.getJointsHandle()?.syncBodiesToParent();
       initializedCamRef.current = false;
     }
 
@@ -2103,12 +2192,13 @@ export function PlayerRig({
           Number(activePos.y.toFixed(2)),
           Number(activePos.z.toFixed(2)),
         ],
-        Number(camera.rotation.y.toFixed(2)),
+        Number(cam.rotation.y.toFixed(2)),
       );
     }
   });
 
   const modeSeedKey = `${mode}-${seed}-${spawnPoint[0].toFixed(0)}-${spawnPoint[2].toFixed(0)}`;
+  const usePlanetaryGravity = mode === "planet";
 
   return (
     <>
@@ -2122,6 +2212,7 @@ export function PlayerRig({
             modeSeedKey={modeSeedKey}
             customWorldAssemblies={customWorldAssemblies}
             assemblyRegistry={assemblyRegistryRef.current}
+            enableCustomGravity={usePlanetaryGravity}
           />
 
           {/* 1. Persistent Garage Silo Car */}
@@ -2131,6 +2222,7 @@ export function PlayerRig({
             rotY={hubLayout.garageCar.rotY}
             setupId={garageSetupId}
             chassisId={garageChassisId}
+            enableCustomGravity={usePlanetaryGravity}
             craftRegistry={craftRegistryRef.current}
             brakeMatRef={brakeMatRef}
             reverseMatRef={reverseMatRef}
@@ -2141,6 +2233,7 @@ export function PlayerRig({
             key={`hangar-${modeSeedKey}`}
             position={hubLayout.hangarVtol.pos}
             rotY={hubLayout.hangarVtol.rotY}
+            enableCustomGravity={usePlanetaryGravity}
             craftRegistry={craftRegistryRef.current}
           />
 
@@ -2163,6 +2256,7 @@ export function PlayerRig({
               key={entry.id}
               entry={entry}
               origin={hubLayout.actorSpawn}
+              enableCustomGravity={usePlanetaryGravity}
               craftRegistry={craftRegistryRef.current}
             />
           ))}
@@ -2207,7 +2301,7 @@ export function PlayerRig({
             key={`pilot-${modeSeedKey}`}
             ref={attachActorRef}
             position={actorInitialSpawn}
-            enableCustomGravity
+            enableCustomGravity={usePlanetaryGravity}
             gravityDirLerpSpeed={8}
             capsuleHalfHeight={0.4}
             capsuleRadius={0.32}

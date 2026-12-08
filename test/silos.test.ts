@@ -17,6 +17,8 @@ import {
   MELEE_CYCLE_DURATION_S,
   acquireBuiltInSiloBundle,
   applyGarageSetupToBundle,
+  applyKolmoFlatStyle,
+  buildExplorerSuitGroup,
   classifyKhrSiloBundle,
   compilePacejkaToCurveData,
   computeKineticSlugImpulse,
@@ -27,6 +29,7 @@ import {
   evaluatePacejkaMagic,
   exportSiloBundleToGlb,
   ingestSiloGlbBytes,
+  quantizeRgb555BayerBuffer,
   resolveWorldSurfacePreset,
   solveHydrostaticEquilibrium,
 } from "../src/index";
@@ -207,11 +210,28 @@ test("Melee 3-phase swing kinematics, kinetic slug impulse, and grounded Silo Hu
   assert.equal(impulseVec[1], 0);
   assert.equal(impulseVec[2], -340);
 
+  const gt380 = createMathCarTemplateBundle();
+  for (const w of gt380.wheels) {
+    assert.equal(
+      Number(w.travel.toFixed(3)),
+      Number((w.radius + w.sag).toFixed(3)),
+      `KHR-GT380 wheel "${w.nodeName}" must satisfy @khr3/core tire-crown ShapeCastWheel travel = radius + sag`,
+    );
+  }
+
   const layout = computeSiloHubLayout(
-    [680, 26, 420],
-    { pos: [740, 0.25, 480], rotY: 0.4 },
+    [680, 42.5, 420],
+    null,
     () => 25.0,
     "island",
+  );
+  assert.ok(
+    Math.abs(layout.garageCar.pos[1] - 25.14) < 1e-6,
+    `Garage car spawn must anchor flush to groundAt + 0.14m (25.14), got ${layout.garageCar.pos[1]}`,
+  );
+  assert.ok(
+    layout.marinaBoat !== null,
+    "Island hub layout must synthesize deterministic Marina boat berth even before boatSpawn arrives",
   );
   const dxVtol = layout.hangarVtol.pos[0] - layout.garageCar.pos[0];
   const dzVtol = layout.hangarVtol.pos[2] - layout.garageCar.pos[2];
@@ -260,4 +280,87 @@ test("Khronos .glb binary export and universal Silo loader round-trip rigged and
   assert.equal(ingestedBlade.gateNormalized, true, "Non-[1,1,1] raw GLB must auto-normalize via Kolmo Asset Gate");
   assertSceneIdentityWorldScale(ingestedBlade.bundle.scene);
   assert.equal(ingestedBlade.classification.silo, "melee");
+
+  let bladeFlatCount = 0;
+  ingestedBlade.bundle.scene.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      if ("flatShading" in m) {
+        assert.equal(m.flatShading, true, "Ingested GLB meshes must enforce canonical Kolmo flatShading");
+        bladeFlatCount++;
+      }
+    }
+  });
+  assert.ok(bladeFlatCount >= 1);
+});
+
+test("Canonical Kolmo flat-lit materials and 4x4 Bayer RGB555 NearestFilter textures hold across all built-in assets", () => {
+  const assertTreeFlatLit = (root: THREE.Object3D, label: string) => {
+    let checked = 0;
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mat = (obj as THREE.Mesh).material;
+      const list = Array.isArray(mat) ? mat : [mat];
+      for (const m of list) {
+        if (m instanceof THREE.MeshStandardMaterial) {
+          assert.equal(
+            m.flatShading,
+            true,
+            `Expected flatShading=true on ${label} mesh "${obj.name || "(unnamed)"}"`,
+          );
+          if (m.map) {
+            assert.equal(
+              m.map.magFilter,
+              THREE.NearestFilter,
+              `Expected NearestFilter magFilter on ${label} texture`,
+            );
+          }
+          checked++;
+        }
+      }
+    });
+    assert.ok(checked >= 1, `Expected >=1 PBR material in ${label}`);
+  };
+
+  for (const silo of KOLMO_SILO_ORDER) {
+    const bundle = acquireBuiltInSiloBundle(silo);
+    assertTreeFlatLit(bundle.scene, `silo:${silo}`);
+  }
+
+  const crate = createBreakableSupplyCrateBundle("#d97706");
+  assertTreeFlatLit(crate.scene, "crate:KHR-CRT2");
+
+  const explorer = buildExplorerSuitGroup("#e2e8f0");
+  assertTreeFlatLit(explorer.group, "explorer_suit");
+  explorer.dispose();
+
+  // Verify applyKolmoFlatStyle upgrades arbitrary smooth materials & bilinear textures
+  const smoothTex = new THREE.DataTexture(new Uint8Array(16), 2, 2);
+  smoothTex.magFilter = THREE.LinearFilter;
+  const smoothMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 8, 6),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, map: smoothTex, flatShading: false }),
+  );
+  applyKolmoFlatStyle(smoothMesh);
+  assert.equal((smoothMesh.material as THREE.MeshStandardMaterial).flatShading, true);
+  assert.equal(smoothTex.magFilter, THREE.NearestFilter);
+  smoothMesh.geometry.dispose();
+  (smoothMesh.material as THREE.MeshStandardMaterial).dispose();
+  smoothTex.dispose();
+
+  // Verify 4x4 Bayer RGB555 quantizer maps RGBA buffer cleanly onto 32-level 5-bit channels
+  const rgba = new Uint8ClampedArray(4 * 4 * 4);
+  for (let i = 0; i < rgba.length; i += 4) {
+    rgba[i] = 137;
+    rgba[i + 1] = 89;
+    rgba[i + 2] = 204;
+    rgba[i + 3] = 255;
+  }
+  quantizeRgb555BayerBuffer(rgba, 4, 4);
+  const distinctR = new Set<number>();
+  for (let i = 0; i < rgba.length; i += 4) {
+    distinctR.add(rgba[i]!);
+    assert.equal(rgba[i + 3], 255);
+  }
+  assert.ok(distinctR.size >= 2, "4x4 Bayer RGB555 dither should distribute sub-step intensities across >= 2 adjacent 5-bit steps");
 });

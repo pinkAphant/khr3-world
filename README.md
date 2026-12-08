@@ -20,10 +20,16 @@ Coupled spline-road, continuous island/highway terrain, trochoidal ocean hydrody
   - `getPlanetoidSpecs`, `evaluateMultiPlanetGravity`, `buildPlanetoidMesh`
 - **Analytical Station-Rib Math Car & Vessels (`src/core/mathCar.ts`)**:
   - `MATH_CAR_SPECS`, `MATH_CAR_TUNE`, `createMathCarTemplateBundle` ($C^1/C^2$ lofted coupe + concentric `LatheGeometry` radial tires with `0.000 mm` runout), `acquireMathCarInstance`, `buildParametricSpeedboatGroup`, `buildExplorerSuitGroup`
+- **Pacejka Magic Formula & Ecctrl Dynamics Curves (`src/core/ecctrlPresets.ts`)**:
+  - `evaluatePacejkaMagic`, `compilePacejkaToCurveData`, 15 calibrated 8-knot monotone Hermite `KhrCurveData` presets, `GARAGE_SETUP_PRESETS`, `ECCTRL_SURFACE_PRESETS`, `applyGarageSetupToBundle`, `resolveWorldSurfacePreset`
+- **Kolmo Multi-Silo Runtime, Hydrostatics & `.GLB` Gate Loader (`src/core/kolmoSilos.ts`, `src/core/siloLoader.ts`)**:
+  - `classifyKhrSiloBundle`, `solveHydrostaticEquilibrium` ($GM_T$), `createMarinaSpeedboatBundle`, `createHangarVtolBundle`, `createArmoryCarbineBundle`, `createMeleeShockBladeBundle`, `createProvingRangeTargetBundle`, `createBreakableSupplyCrateBundle`, `exportSiloBundleToGlb`, `ingestSiloGlbBytes`
+- **Cross-Repo Engineering Handoff**: [`docs/kolmo-handoff.md`](./docs/kolmo-handoff.md)
 
 ## Scripts
 
 ```sh
+npm test
 npm run typecheck
 npm run build
 npm run pack:dry

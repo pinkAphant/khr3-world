@@ -12,6 +12,49 @@ function texHash(x: number, y: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+const BAYER_4X4 = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+] as const;
+
+/**
+ * Canonical Kolmo 4x4 Bayer Ordered RGB555 Quantizer (matches `@pinkaphant/kolmo` `textures.ts`).
+ * Eliminates smooth 8-bit gradient mush while keeping crisp 15-bit Dreamcast++ / PS2 dithered texels.
+ */
+export function quantizeRgb555BayerBuffer(
+  data: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+): void {
+  for (let y = 0; y < height; y++) {
+    const rowOff = (y & 3) * 4;
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const d = (BAYER_4X4[rowOff + (x & 3)] / 16 - 0.5) * (255 / 31);
+      for (let c = 0; c < 3; c++) {
+        const v = Math.max(0, Math.min(255, data[idx + c] + d));
+        data[idx + c] = Math.round(((v * 31) / 255)) * (255 / 31);
+      }
+    }
+  }
+}
+
+function quantizeCanvas2dRgb555(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const img = ctx.getImageData(0, 0, w, h);
+  quantizeRgb555BayerBuffer(img.data, w, h);
+  ctx.putImageData(img, 0, 0);
+}
+
+function configureKolmoCrispTexture<T extends THREE.Texture>(tex: T): T {
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * 1024x1024 High-Definition 2-Lane Asphalt Highway + Compacted Gravel Shoulder Bevel Texture.
  * UV X layout matches `buildRoadRibbonGeometry` 5-vertex cross-section:
@@ -85,13 +128,12 @@ export function createRoadTexture(maxAnisotropy = 16): THREE.CanvasTexture {
     ctx.fillRect(S / 2 - 8, y, 16, 148);
   }
 
+  quantizeCanvas2dRgb555(ctx, S, S);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 /**
@@ -146,15 +188,14 @@ export function createGoreChevronTexture(maxAnisotropy = 16): THREE.CanvasTextur
       data[idx + 3] = 255;
     }
   }
+  quantizeRgb555BayerBuffer(data, S, S);
   ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 /**
@@ -219,11 +260,10 @@ export function createSplitSignTexture(maxAnisotropy = 16): THREE.CanvasTexture 
   drawHead(W * 0.19, H * 0.25, Math.atan2(-0.22, -0.42));
   drawHead(W * 0.81, H * 0.25, Math.atan2(-0.22, 0.42));
 
+  quantizeCanvas2dRgb555(ctx, W, H);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 /**
@@ -284,13 +324,12 @@ export function createRacetrackTexture(maxAnisotropy = 16): THREE.CanvasTexture 
   ctx.fillRect(kerbLeft + kerbW + 8, 0, 12, S);
   ctx.fillRect(kerbRight - kerbW - 20, 0, 12, S);
 
+  quantizeCanvas2dRgb555(ctx, S, S);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 /**
@@ -370,13 +409,12 @@ export function createC12FacadeTexture(maxAnisotropy = 16): THREE.CanvasTexture 
     ctx.fillRect(p.x - 10, winY + winH + 16, p.w + 20, 8);
   }
 
+  quantizeCanvas2dRgb555(ctx, S, S);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 /**
@@ -407,15 +445,14 @@ export function createC12PaverTexture(maxAnisotropy = 16): THREE.CanvasTexture {
       data[idx + 3] = 255;
     }
   }
+  quantizeRgb555BayerBuffer(data, S, S);
   ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
+  return configureKolmoCrispTexture(tex);
 }
 
 export interface TerrainSplatTextures {
@@ -488,14 +525,15 @@ export function createTerrainSplatTextures(maxAnisotropy = 16): TerrainSplatText
         fillPixel(x, y, data, (y * S + x) * 4);
       }
     }
+    quantizeRgb555BayerBuffer(data, S, S);
     ctx.putImageData(img, 0, 0);
     const t = new THREE.CanvasTexture(c);
     t.wrapS = THREE.RepeatWrapping;
     t.wrapT = THREE.RepeatWrapping;
-    t.magFilter = THREE.LinearFilter;
-    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.NearestFilter;
+    t.minFilter = THREE.NearestMipmapLinearFilter;
     t.colorSpace = THREE.NoColorSpace;
-    t.anisotropy = maxAnisotropy;
+    t.anisotropy = 1;
     t.needsUpdate = true;
     return t;
   };
@@ -676,6 +714,43 @@ const GLSL_QUINTIC_NOISE_DERIV = /* glsl */ `
     }
     return vec3(v, d);
   }
+
+  // Canonical Kolmo Per-Triangle Geometric Face Normal (100% Flat-Lit Mountains, Cliffs, Waves & Planets)
+  vec3 kolmoGeometricFaceNormal(vec3 worldPos, vec3 refNormal) {
+    vec3 dx = dFdx(worldPos);
+    vec3 dy = dFdy(worldPos);
+    vec3 fn = cross(dx, dy);
+    float lenSq = dot(fn, fn);
+    if (lenSq < 1e-12) return normalize(refNormal);
+    fn *= inversesqrt(lenSq);
+    return dot(fn, refNormal) < 0.0 ? -fn : fn;
+  }
+
+  float kolmoBayer4x4(vec2 fragCoord) {
+    vec2 p = floor(mod(fragCoord, 4.0));
+    int idx = int(p.y) * 4 + int(p.x);
+    if (idx == 0) return -0.5;
+    if (idx == 1) return 0.0;
+    if (idx == 2) return -0.375;
+    if (idx == 3) return 0.125;
+    if (idx == 4) return 0.25;
+    if (idx == 5) return -0.25;
+    if (idx == 6) return 0.375;
+    if (idx == 7) return -0.125;
+    if (idx == 8) return -0.3125;
+    if (idx == 9) return 0.1875;
+    if (idx == 10) return -0.4375;
+    if (idx == 11) return 0.0625;
+    if (idx == 12) return 0.4375;
+    if (idx == 13) return -0.0625;
+    if (idx == 14) return 0.3125;
+    return -0.1875;
+  }
+
+  vec3 kolmoQuantizeRgb555(vec3 col, vec2 fragCoord) {
+    float d = kolmoBayer4x4(fragCoord) / 31.0;
+    return clamp(floor(clamp(col, 0.0, 1.0) * 31.0 + 0.5 + d * 0.75) / 31.0, 0.0, 1.0);
+  }
 `;
 
 /**
@@ -762,7 +837,9 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
       }
 
       void main() {
-        vec3 macroN = normalize(vNormal);
+        // 100% Canonical Kolmo Flat-Lit Polygon Face Normal — zero Phong normal smoothing on mountains or cliffs!
+        vec3 faceN = kolmoGeometricFaceNormal(vWorldPos, vNormal);
+        vec3 N = faceN;
         float camDist = length(cameraPosition - vWorldPos);
 
         float desertW = clamp(max(vBiome.x, uAridBlend), 0.0, 1.0);
@@ -772,31 +849,22 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
 
         float h = vWorldPos.y;
         float relOcean = h - uWaterLevel;
-        float macroSlope = 1.0 - clamp(macroN.y, 0.0, 1.0);
+        float macroSlope = 1.0 - clamp(faceN.y, 0.0, 1.0);
+        float slope = macroSlope;
 
-        // Dual-scale crisp Dreamcast++/PS2 splat detail (sharp close-up texels + crisp aerial patches, mipmap-filtered!)
+        // Crisp Nearest-filtered RGB555-dithered splat textures
         vec4 grassNear = texture2D(uGrassTex, vWorldPos.xz * 0.135);
         vec4 grassMacro = texture2D(uGrassTex, vWorldPos.xz * 0.0145 + vec2(0.37, 0.61));
-        vec4 grassTex = mix(grassNear, grassMacro, 0.36);
+        vec4 grassTex = mix(grassNear, grassMacro, 0.34);
 
         vec4 sandNear = texture2D(uSandTex, vWorldPos.xz * 0.125);
         vec4 sandMacro = texture2D(uSandTex, vWorldPos.xz * 0.013 - vec2(0.23, 0.49));
-        vec4 sandTex = mix(sandNear, sandMacro, 0.34);
+        vec4 sandTex = mix(sandNear, sandMacro, 0.32);
 
-        vec4 rockTex = sampleTriplanarRockSharp(vWorldPos, macroN);
+        vec4 rockTex = sampleTriplanarRockSharp(vWorldPos, faceN);
 
-        // Low-cost 2-octave macro organic curve so splat edges meander naturally without blurring!
+        // Low-cost 2-octave macro organic curve so biome splat cuts meander naturally without bending face normals
         vec3 nMacro = fbmd2(vWorldPos.xz * 0.0065);
-
-        // Subtle crisp normal relief from rock facets on cliffs (flat plains stay clean & fast!)
-        float cliffMaskRaw = smoothstep(0.22, 0.34, macroSlope);
-        vec3 rockNormalPerturb = vec3(
-          (rockTex.a - 0.5) * macroN.z,
-          0.0,
-          -(rockTex.a - 0.5) * macroN.x
-        ) * cliffMaskRaw * 0.24;
-        vec3 N = normalize(macroN + rockNormalPerturb - vec3(nMacro.y, 0.0, nMacro.z) * 0.045);
-        float slope = 1.0 - clamp(N.y, 0.0, 1.0);
 
         // ── Crisp Stylized Dreamcast++ / PS2 Material Swatches (Zero Overexposure, Zero Blur!) ──
         vec3 coralShoalCol = sandTex.rgb * vec3(1.02, 0.98, 0.88);
@@ -894,26 +962,26 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
           col = mix(col, vergeGravel, roadVergeCut * 0.75);
         }
 
-        // ── Calibrated Dreamcast++ / PS2 3-Band ("Tri-Lit") Sun & Cerulean Shadow Lighting (Zero Clipping!) ──
+        // ── Calibrated Kolmo x Facepunch Rust Flat-Lit Polygon Facet Lighting (Zero Smooth Blur!) ──
         vec3 V = normalize(cameraPosition - vWorldPos);
         float rawNdl = dot(N, uSunDir);
         float ndl = max(rawNdl, 0.0);
 
-        float bandShadow = smoothstep(-0.02, 0.08, rawNdl);
-        float bandBright = smoothstep(0.36, 0.50, rawNdl);
-        float triLitKey = bandShadow * 0.38 + bandBright * 0.18 + ndl * 0.22;
+        float bandShadow = step(0.02, rawNdl);
+        float bandMid = step(0.38, rawNdl);
+        float flatFacetKey = bandShadow * 0.18 + bandMid * 0.12 + ndl * 0.54;
 
-        vec3 sunIrradiance = vec3(0.96, 0.88, 0.76) * triLitKey;
-        vec3 skyShadowTint = mix(vec3(0.22, 0.30, 0.44), vec3(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
-        skyShadowTint = mix(skyShadowTint, vec3(0.36, 0.50, 0.72), snowW * 0.35);
+        vec3 sunIrradiance = vec3(0.98, 0.90, 0.77) * flatFacetKey;
+        vec3 skyShadowTint = mix(vec3(0.20, 0.28, 0.43), vec3(0.31, 0.41, 0.57), N.y * 0.5 + 0.5);
+        skyShadowTint = mix(skyShadowTint, vec3(0.35, 0.49, 0.71), snowW * 0.35);
         vec3 bounceLight = mix(vec3(0.03, 0.04, 0.03), vec3(0.07, 0.05, 0.02), desertCut) * max(-N.y * 0.5 + 0.5, 0.0);
 
         vec3 H = normalize(uSunDir + V);
-        float spec = pow(max(dot(N, H), 0.0), mix(28.0, 96.0, wetness)) * (wetness * 0.42 + snowW * 0.14) * bandShadow;
+        float spec = pow(max(dot(N, H), 0.0), mix(24.0, 72.0, wetness)) * (wetness * 0.38 + snowW * 0.12) * bandShadow;
 
         vec3 lit = col * (skyShadowTint + sunIrradiance + bounceLight) + vec3(1.0, 0.97, 0.88) * spec;
-        // Soft highlight shoulder roll-off so sunlit sand & snow preserve crisp micro-texel detail
-        lit = lit / (vec3(1.0) + max(vec3(0.0), lit - vec3(0.74)) * 0.55);
+        lit = lit / (vec3(1.0) + max(vec3(0.0), lit - vec3(0.75)) * 0.55);
+        lit = kolmoQuantizeRgb555(lit, gl_FragCoord.xy);
 
         // Interactive C12 lattice & sculpt brush overlays
         if (uC12GridActive > 0.5) {
@@ -932,10 +1000,7 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
           lit = mix(lit, vec3(0.98, 0.68, 0.12), ring * 0.95);
         }
 
-        // Far-horizon aerial perspective only (never hazes or blurs the active island/desert!)
-        float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-        lit = mix(lit, uFogColor, fogF * fogF);
-
+        // NOFOG law: crisp flat-lit polygons + RGB555 Bayer dither all the way to the horizon
         gl_FragColor = vec4(lit, 1.0);
       }
     `,
@@ -1058,16 +1123,10 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         float d = max(depth, 0.0);
 
         float camDist = length(cameraPosition - vWorldPos);
-        vec2 fw = fwidth(vWorldPos.xz);
-        float pxSize = max(max(fw.x, fw.y), 1e-3);
-        float rippleFade = 1.0 / (1.0 + pxSize * 0.25);
-
         vec3 r1 = noised2(vWorldPos.xz * 0.26 + vec2(uTime * 0.42, -uTime * 0.31));
-        vec3 r2 = noised2(vWorldPos.xz * 0.78 - vec2(uTime * 0.55, uTime * 0.48));
-        vec2 capGrad = (r1.yz * 0.045 + r2.yz * 0.028) * rippleFade;
 
-        vec3 baseN = normalize(vWaveNormal);
-        vec3 N = normalize(vec3(baseN.x - capGrad.x, baseN.y, baseN.z - capGrad.y));
+        // Crisp flat-lit geometric wave facets — zero capillary normal smoothing!
+        vec3 N = kolmoGeometricFaceNormal(vWorldPos, vWaveNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
 
         vec3 sigma = vec3(0.32, 0.072, 0.028);
@@ -1108,12 +1167,7 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         float alpha = clamp(1.0 - transmittance.g * 0.58 + fresnel * 0.44 + foam * 0.90, 0.38, 0.98);
         alpha *= smoothstep(0.0, 0.16, d + 0.04);
 
-        float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-        float radialDist = length(vWorldPos.xz);
-        float horizonMelt = smoothstep(8200.0, 12800.0, radialDist);
-        col = mix(col, uFogColor, clamp(max(fogF * fogF, horizonMelt), 0.0, 1.0));
-        alpha = mix(alpha, 1.0, horizonMelt) * (1.0 - smoothstep(12200.0, 14200.0, radialDist));
-
+        col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -1186,13 +1240,8 @@ export function createInlandWaterMaterial(style: "lake" | "oasis"): THREE.Shader
         float d = max(depth, 0.0);
 
         float camDist = length(cameraPosition - vWorldPos);
-        vec2 fw = fwidth(vWorldPos.xz);
-        float rippleFade = 1.0 / (1.0 + max(fw.x, fw.y) * 0.35);
-
         vec3 r1 = noised2(vWorldPos.xz * 0.38 + vec2(uTime * 0.34, uTime * 0.26));
-        vec3 r2 = noised2(vWorldPos.xz * 1.05 - vec2(uTime * 0.45, -uTime * 0.38));
-        vec2 capGrad = (r1.yz * 0.038 + r2.yz * 0.022) * rippleFade;
-        vec3 N = normalize(vec3(-capGrad.x, 1.0, -capGrad.y));
+        vec3 N = kolmoGeometricFaceNormal(vWorldPos, vec3(0.0, 1.0, 0.0));
         vec3 V = normalize(cameraPosition - vWorldPos);
 
         vec3 sigma = vec3(0.36, 0.085, 0.042);
@@ -1223,9 +1272,7 @@ export function createInlandWaterMaterial(style: "lake" | "oasis"): THREE.Shader
         float alpha = clamp(1.0 - transmittance.g * 0.55 + fresnel * 0.45 + shoreRipple * 0.65, 0.42, 0.98);
         alpha *= smoothstep(0.0, 0.12, d + 0.02);
 
-        float fogF = clamp((camDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-        col = mix(col, uFogColor, fogF * fogF);
-
+        col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -1299,29 +1346,20 @@ export function createPlanetSurfaceMaterial(palette: "terra" | "moon" | "cryo"):
       }
 
       void main() {
-        vec3 macroN = normalize(vNormal);
+        vec3 faceN = kolmoGeometricFaceNormal(vWorldPos, vNormal);
+        vec3 N = faceN;
         vec3 upDir = normalize(vSphereDir);
 
         vec3 blend = pow(abs(upDir), vec3(4.0));
         blend /= max(blend.x + blend.y + blend.z, 1e-4);
 
         float fw = max(length(fwidth(vLocalPos)), 1e-3);
-        float wMeso = 1.0 / (1.0 + fw * 0.35);
         float wFine = 1.0 / (1.0 + fw * 1.65);
 
         vec4 tMeso = triplanarFbmd(vLocalPos, blend, 0.16);
         vec4 tFine = triplanarFbmd(vLocalPos, blend, 0.85);
 
-        float slope = 1.0 - clamp(dot(macroN, upDir), 0.0, 1.0);
-        float cliffAmp = smoothstep(0.14, 0.45, slope);
-
-        vec3 gradPerturb =
-          tMeso.yzw * (0.16 + cliffAmp * 0.28) * wMeso +
-          tFine.yzw * (0.12 + cliffAmp * 0.18) * wFine;
-        // Project gradient onto local tangent plane
-        gradPerturb -= macroN * dot(gradPerturb, macroN);
-        vec3 N = normalize(macroN - gradPerturb);
-
+        float slope = 1.0 - clamp(dot(faceN, upDir), 0.0, 1.0);
         float lat = abs(upDir.y);
         float texVar = clamp(tMeso.x * 0.55 + tFine.x * 0.35 * wFine + 0.5, 0.0, 1.0);
         vec3 col = vec3(0.5);
@@ -1390,6 +1428,7 @@ export function createPlanetSurfaceMaterial(palette: "terra" | "moon" | "cryo"):
         float rim = 1.0 - clamp(dot(upDir, V), 0.0, 1.0);
         float limbGlow = pow(rim, 3.2) * uAtmoStrength * (0.25 + 0.75 * dayTerm);
         lit = mix(lit, uAtmoColor * 1.15, clamp(limbGlow, 0.0, 0.72));
+        lit = kolmoQuantizeRgb555(lit, gl_FragCoord.xy);
 
         gl_FragColor = vec4(lit, 1.0);
       }
@@ -1503,18 +1542,8 @@ export function createSphericalWaterMaterial(): THREE.ShaderMaterial {
         float d = max(vDepth, 0.0);
 
         vec3 up = normalize(vSphereDir);
-        vec3 blend = pow(abs(up), vec3(4.0));
-        blend /= max(blend.x + blend.y + blend.z, 1e-4);
-
-        vec3 rX = noised2(vLocalPos.zy * 0.85 + vec2(uTime * 0.45, -uTime * 0.35));
         vec3 rY = noised2(vLocalPos.xz * 0.85 + vec2(-uTime * 0.38, uTime * 0.42));
-        vec3 rZ = noised2(vLocalPos.xy * 0.85 + vec2(uTime * 0.31, uTime * 0.49));
-        vec3 grad =
-          vec3(0.0, rX.z, rX.y) * blend.x +
-          vec3(rY.y, 0.0, rY.z) * blend.y +
-          vec3(rZ.y, rZ.z, 0.0) * blend.z;
-        grad -= up * dot(grad, up);
-        vec3 N = normalize(up - grad * 0.075);
+        vec3 N = kolmoGeometricFaceNormal(vWorldPos, up);
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         float cosTheta = clamp(dot(N, V), 0.0, 1.0);
@@ -1539,6 +1568,7 @@ export function createSphericalWaterMaterial(): THREE.ShaderMaterial {
         vec3 col = mix(body * (0.16 + 0.92 * dayLit), skyRefl, clamp(fresnel * 0.82, 0.0, 0.88)) + vec3(1.0, 0.97, 0.88) * spec;
         col = mix(col, vec3(0.94, 0.98, 1.0) * (0.25 + 0.75 * dayLit), shoreFoam * 0.75);
 
+        col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
         float alpha = clamp(1.0 - trans.g * 0.55 + fresnel * 0.45 + shoreFoam * 0.6, 0.42, 0.98);
         alpha *= smoothstep(0.0, 0.08, d + 0.02);
 

@@ -149,9 +149,9 @@ function AtmosphericSkyDome() {
     return () => skyMat.dispose();
   }, [skyMat]);
 
-  useFrame(() => {
+  useFrame((state) => {
     if (meshRef.current) {
-      meshRef.current.position.copy(camera.position);
+      meshRef.current.position.copy(state.camera.position);
     }
   });
 
@@ -187,12 +187,8 @@ function SceneAtmosphere() {
           ? "#d4e6f7"
           : "#c2def6";
     scene.background = new THREE.Color(bgHex);
-    scene.fog =
-      mode === "planet"
-        ? null
-        : mode === "island"
-          ? new THREE.Fog(bgHex, 7200, 15200)
-          : new THREE.Fog(bgHex, 2100, 4600);
+    // NOFOG law: zero distance fog washout across all topologies
+    scene.fog = null;
   }, [mode, scene]);
 
   return null;
@@ -216,6 +212,8 @@ function EditorCameraGuard({
     () => (mode === "planet" ? getPlanetoidSpecs(seed) : []),
     [mode, seed],
   );
+  const planetSpecsRef = useRef<PlanetoidSpec[]>(planetSpecs);
+  planetSpecsRef.current = planetSpecs;
 
   useEffect(() => {
     if (tool !== "play" && mode !== "planet") {
@@ -255,21 +253,22 @@ function EditorCameraGuard({
     };
   }, [orbitRef, floorSamplerRef, mode, tool, activeChunkZ, planetSpecs, camera, invalidate]);
 
-  useFrame(() => {
+  useFrame((state) => {
     const ctrl = orbitRef.current;
-    if (!ctrl || tool === "play") return;
+    const st = useEditorStore.getState();
+    if (!ctrl || st.tool === "play") return;
     if (
       clampOrbitCameraAndTarget(
-        mode,
-        activeChunkZ,
-        camera.position,
+        st.mode,
+        st.activeChunkZ,
+        state.camera.position,
         ctrl.target,
         floorSamplerRef.current,
-        planetSpecs,
+        planetSpecsRef.current,
       )
     ) {
-      camera.lookAt(ctrl.target);
-      if (IS_SOFTWARE_GL) invalidate();
+      state.camera.lookAt(ctrl.target);
+      if (IS_SOFTWARE_GL) state.invalidate();
     }
   });
 
@@ -366,22 +365,23 @@ function TopologyCameraFramer({
     invalidate();
   }, [mode, tool, islandFocus, focusNonce, camera, orbitRef, invalidate]);
 
-  useFrame((_, dt) => {
-    if (!animActiveRef.current || !orbitRef.current || tool === "play") return;
+  useFrame((state, dt) => {
+    const ctrl = orbitRef.current;
+    if (!animActiveRef.current || !ctrl || useEditorStore.getState().tool === "play") return;
     const clampedDt = Math.min(dt, 0.05);
     const alpha = 1 - Math.exp(-6.5 * clampedDt);
-    camera.position.lerp(goalPosRef.current, alpha);
-    orbitRef.current.target.lerp(goalTargetRef.current, alpha);
-    orbitRef.current.update();
-    invalidate();
+    state.camera.position.lerp(goalPosRef.current, alpha);
+    ctrl.target.lerp(goalTargetRef.current, alpha);
+    ctrl.update();
+    state.invalidate();
 
     if (
-      camera.position.distanceToSquared(goalPosRef.current) < 4.0 &&
-      orbitRef.current.target.distanceToSquared(goalTargetRef.current) < 1.0
+      state.camera.position.distanceToSquared(goalPosRef.current) < 4.0 &&
+      ctrl.target.distanceToSquared(goalTargetRef.current) < 1.0
     ) {
-      camera.position.copy(goalPosRef.current);
-      orbitRef.current.target.copy(goalTargetRef.current);
-      orbitRef.current.update();
+      state.camera.position.copy(goalPosRef.current);
+      ctrl.target.copy(goalTargetRef.current);
+      ctrl.update();
       animActiveRef.current = false;
     }
   });
@@ -448,7 +448,7 @@ export function App() {
   const [boatSpawn, setBoatSpawn] = useState<{
     pos: [number, number, number];
     rotY: number;
-  } | null>(null);
+  } | null>({ pos: [320, 0.55, 2240], rotY: 0.25 });
   const [portalPose, setPortalPose] = useState<{
     pos: [number, number, number];
     rotY: number;
@@ -576,7 +576,7 @@ export function App() {
           )}
 
           <WorldProvider world={ecsWorld}>
-            <PhysicsWorld gravity={[0, 0, 0]}>
+            <PhysicsWorld gravity={mode === "planet" ? [0, 0, 0] : [0, -9.81, 0]}>
               {mode === "planet" ? (
                 <PlanetSystem
                   onSpawnReady={handleSpawnReady}

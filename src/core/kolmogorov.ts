@@ -1240,6 +1240,7 @@ function appendFilteredSettlement(
   roadNearest: ((x: number, z: number) => NearestRoadHit | null) | null,
   lotPads: LotPadOBB[],
   outPieces: PlacedPiece[] | null,
+  visBounds?: { minX: number; maxX: number; minZ: number; maxZ: number },
 ) {
   for (const b of settlement.buildings) {
     const f = poseToFloat(b.pose);
@@ -1253,19 +1254,33 @@ function appendFilteredSettlement(
       }
     }
     appendBuildingPad(lotPads, b);
-    if (outPieces) outPieces.push(...b.pieces);
+    const insideVis =
+      !visBounds ||
+      (bx - halfDiag >= visBounds.minX &&
+        bx + halfDiag <= visBounds.maxX &&
+        bz - halfDiag >= visBounds.minZ &&
+        bz + halfDiag <= visBounds.maxZ);
+    if (outPieces && insideVis) outPieces.push(...b.pieces);
   }
 
   for (const st of settlement.streets) {
     const f = poseToFloat(st.pose);
+    const sx = f.position[0];
+    const sz = f.position[2];
     if (roadNearest) {
-      const hit = roadNearest(f.position[0], f.position[2]);
+      const hit = roadNearest(sx, sz);
       if (hit && hit.rawDist < hit.halfWidth + SIDE_METRES * 0.5 + 0.4) {
         continue;
       }
     }
     appendStreetPad(lotPads, st);
-    if (outPieces) outPieces.push(st);
+    const insideVis =
+      !visBounds ||
+      (sx - SIDE_METRES >= visBounds.minX &&
+        sx + SIDE_METRES <= visBounds.maxX &&
+        sz - SIDE_METRES >= visBounds.minZ &&
+        sz + SIDE_METRES <= visBounds.maxZ);
+    if (outPieces && insideVis) outPieces.push(st);
   }
 }
 
@@ -1522,10 +1537,16 @@ export function buildKolmogorovWorld(
     // Deterministic sector-local roadside C12 villages along Forever Road valley & outpost branches
     const visMinZ = (activeChunkZ - 1) * CHUNK_SIZE;
     const visMaxZ = (activeChunkZ + 4) * CHUNK_SIZE;
+    const visBounds = {
+      minX: -2 * CHUNK_SIZE + 8,
+      maxX: 2 * CHUNK_SIZE - 8,
+      minZ: visMinZ + 8,
+      maxZ: visMaxZ - 8,
+    };
     for (const branch of roadBranches) {
       if (!branch.allowSettlement || branch.road.length < 220) continue;
       const midPos = branch.road.at(branch.road.length * 0.5).pos;
-      const inVisWindow = midPos[2] >= visMinZ - 160 && midPos[2] <= visMaxZ + 160;
+      const inVisWindow = midPos[2] >= visMinZ - 320 && midPos[2] <= visMaxZ + 320;
       const village = planSettlement(
         branch.road,
         "village",
@@ -1537,6 +1558,7 @@ export function buildKolmogorovWorld(
         roadIndex?.nearest ?? null,
         lotPads,
         inVisWindow ? c12Pieces : null,
+        visBounds,
       );
     }
   }
@@ -1890,17 +1912,76 @@ export function buildKolmogorovWorld(
     spawnPoint = [s.pos[0], s.pos[1] + 1.65, s.pos[2]];
   }
 
+  let visibleBranches = roadBranches;
+  let visibleGores = roadGores;
+  let visibleSigns = roadSigns;
+  let visibleC12Pieces = c12Pieces;
+
+  if (mode === "highway") {
+    const minX = -2 * CHUNK_SIZE + 1.5;
+    const maxX = 2 * CHUNK_SIZE - 1.5;
+    const minZ = (activeChunkZ - 1) * CHUNK_SIZE + 1.5;
+    const maxZ = (activeChunkZ + 4) * CHUNK_SIZE - 1.5;
+
+    const clippedBranches: RoadBranchBuilt[] = [];
+    for (const br of roadBranches) {
+      let run: RoadSamplePoint[] = [];
+      let runStartsAtZero = false;
+      let subIdx = 0;
+      const flushRun = (endsAtLast: boolean) => {
+        if (run.length >= 2) {
+          clippedBranches.push({
+            ...br,
+            id: subIdx === 0 ? br.id : `${br.id}#${subIdx}`,
+            samples: run,
+            startSplitTaperM: runStartsAtZero ? br.startSplitTaperM : 0,
+            endSplitTaperM: endsAtLast ? br.endSplitTaperM : 0,
+          });
+          subIdx++;
+        }
+        run = [];
+      };
+      for (let i = 0; i < br.samples.length; i++) {
+        const sp = br.samples[i]!;
+        const inside = sp.x >= minX && sp.x <= maxX && sp.z >= minZ && sp.z <= maxZ;
+        if (inside) {
+          if (run.length === 0) runStartsAtZero = i === 0;
+          run.push(sp);
+        } else {
+          flushRun(false);
+        }
+      }
+      flushRun(true);
+    }
+
+    visibleBranches = clippedBranches;
+    visibleGores = roadGores.filter(
+      (g) =>
+        g.leftBranch.length >= 2 &&
+        g.rightBranch.length >= 2 &&
+        g.leftBranch.every((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ) &&
+        g.rightBranch.every((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ),
+    );
+    visibleSigns = roadSigns.filter(
+      (sg) => sg.x >= minX + 4 && sg.x <= maxX - 4 && sg.z >= minZ + 4 && sg.z <= maxZ - 4,
+    );
+    visibleC12Pieces = c12Pieces.filter((pc) => {
+      const pos = poseToFloat(pc.pose).position;
+      return pos[0] >= minX + 4 && pos[0] <= maxX - 4 && pos[2] >= minZ + 4 && pos[2] <= maxZ - 4;
+    });
+  }
+
   return {
     chunks,
     worldSpanX,
     worldSpanZ,
     inlandWaters,
     road: primaryRoad,
-    roadSamples: roadBranches[0]?.samples ?? [],
-    secondaryRoadSamples: mode === "c12" ? roadBranches[1]?.samples ?? [] : [],
-    roadBranches,
-    roadGores,
-    roadSigns,
+    roadSamples: visibleBranches[0]?.samples ?? [],
+    secondaryRoadSamples: mode === "c12" ? visibleBranches[1]?.samples ?? [] : [],
+    roadBranches: visibleBranches,
+    roadGores: visibleGores,
+    roadSigns: visibleSigns,
     roadHalfWidth,
     roadClosed,
     roadNodes,
@@ -1909,7 +1990,7 @@ export function buildKolmogorovWorld(
     boatSpawn,
     spawnPoint,
     zones,
-    c12Batches: instanceBatches(c12Pieces),
+    c12Batches: instanceBatches(visibleC12Pieces),
     trees: [],
     boulders: [],
     sampleSeabedOrGround: (x, z) => evaluateSurfaceInto(x, z, _surfScratch).h,

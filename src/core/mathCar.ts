@@ -26,7 +26,8 @@ export const MATH_CAR_SPECS = {
   trackHalfM: 0.845,
   frontAxleZ: 1.34,
   rearAxleZ: -1.34,
-  suspensionTravelM: 0.24,
+  /** Canonical @khr3/core tire-crown ShapeCastWheel travel = wheelRadiusM + suspensionSagM */
+  suspensionTravelM: 0.437,
   suspensionSagM: 0.082,
   chassisMassKg: 1300,
   doorMassKg: 20,
@@ -49,6 +50,27 @@ function gaussian(x: number, mu: number, sigma: number): number {
 
 /* ── Procedural Studio Textures (Zero External Assets / Zero 404s) ────────── */
 
+const CAR_BAYER_4X4 = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+] as const;
+
+function quantizeDataTexRgb555(data: Uint8Array, w: number, h: number): void {
+  for (let y = 0; y < h; y++) {
+    const rowOff = (y & 3) * 4;
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const d = (CAR_BAYER_4X4[rowOff + (x & 3)] / 16 - 0.5) * (255 / 31);
+      for (let c = 0; c < 3; c++) {
+        const v = clamp(data[idx + c] + d, 0, 255);
+        data[idx + c] = Math.round((v * 31) / 255) * (255 / 31);
+      }
+    }
+  }
+}
+
 function createCarbonWeaveTexture(): THREE.DataTexture {
   const size = 64;
   const data = new Uint8Array(size * size * 4);
@@ -69,15 +91,16 @@ function createCarbonWeaveTexture(): THREE.DataTexture {
       data[idx + 3] = 255;
     }
   }
+  quantizeDataTexRgb555(data, size, size);
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(14, 14);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = 8;
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
@@ -114,14 +137,15 @@ function createTireTreadTexture(): THREE.DataTexture {
       data[idx + 3] = 255;
     }
   }
+  quantizeDataTexRgb555(data, w, h);
   const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = 8;
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }
@@ -148,12 +172,15 @@ function createTeakPlankTexture(): THREE.DataTexture {
       data[idx + 3] = 255;
     }
   }
+  quantizeDataTexRgb555(data, w, h);
   const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(3, 6);
-  tex.anisotropy = 8;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  tex.anisotropy = 1;
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
   return tex;
@@ -974,6 +1001,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     clearcoat: 1.0,
     clearcoatRoughness: 0.06,
     envMapIntensity: 1.35,
+    flatShading: true,
     side: THREE.DoubleSide,
   });
 
@@ -985,6 +1013,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     roughness: 0.36,
     clearcoat: 0.85,
     clearcoatRoughness: 0.14,
+    flatShading: true,
     side: THREE.DoubleSide,
   });
 
@@ -993,6 +1022,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     color: "#151a22",
     metalness: 0.42,
     roughness: 0.58,
+    flatShading: true,
     side: THREE.DoubleSide,
   });
 
@@ -1001,6 +1031,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     color: "#1c222d",
     metalness: 0.08,
     roughness: 0.86,
+    flatShading: true,
   });
 
   const glassMat = new THREE.MeshPhysicalMaterial({
@@ -1011,6 +1042,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
     envMapIntensity: 1.55,
+    flatShading: true,
     transparent: true,
     opacity: 0.78,
     depthWrite: false,
@@ -1024,6 +1056,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     roughness: 0.2,
     clearcoat: 0.45,
     envMapIntensity: 1.35,
+    flatShading: true,
   });
 
   const rotorSteelMat = new THREE.MeshStandardMaterial({
@@ -1031,6 +1064,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     color: "#94a3b8",
     metalness: 0.88,
     roughness: 0.28,
+    flatShading: true,
   });
 
   const caliperMat = new THREE.MeshPhysicalMaterial({
@@ -1039,6 +1073,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     metalness: 0.72,
     roughness: 0.24,
     clearcoat: 0.8,
+    flatShading: true,
   });
 
   const tireMat = new THREE.MeshStandardMaterial({
@@ -1047,6 +1082,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     map: tireTex,
     metalness: 0.06,
     roughness: 0.84,
+    flatShading: true,
   });
 
   const titaniumExhaustMat = new THREE.MeshPhysicalMaterial({
@@ -1056,6 +1092,7 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     roughness: 0.16,
     iridescence: 0.45,
     iridescenceIOR: 1.4,
+    flatShading: true,
   });
 
   const headlightMat = new THREE.MeshStandardMaterial({
@@ -1065,24 +1102,27 @@ export function createMathCarTemplateBundle(): KhrAssetBundle {
     emissiveIntensity: 2.1,
     roughness: 0.1,
     metalness: 0.2,
+    flatShading: true,
   });
 
   const brakeLightMat = new THREE.MeshStandardMaterial({
-    name: "led_crimson_brakelight",
+    name: "gt_led_taillight",
     color: "#ff2a3a",
     emissive: "#ef1d2e",
     emissiveIntensity: 1.05,
     roughness: 0.14,
     metalness: 0.18,
+    flatShading: true,
   });
 
   const reverseLightMat = new THREE.MeshStandardMaterial({
-    name: "led_reverse_lamp",
+    name: "gt_reverse_lamp",
     color: "#e2e8f0",
     emissive: "#f8fafc",
     emissiveIntensity: 0.0,
     roughness: 0.16,
     metalness: 0.2,
+    flatShading: true,
   });
 
   /* ── 1. Root Chassis Group ("chassis") ─────────────────────────────────── */
@@ -1815,6 +1855,7 @@ export function buildParametricSpeedboatGroup(): {
     roughness: 0.18,
     clearcoat: 1.0,
     clearcoatRoughness: 0.06,
+    flatShading: true,
     side: THREE.DoubleSide,
   });
   const stripeMat = new THREE.MeshPhysicalMaterial({
@@ -1822,6 +1863,7 @@ export function buildParametricSpeedboatGroup(): {
     metalness: 0.55,
     roughness: 0.24,
     clearcoat: 0.9,
+    flatShading: true,
     side: THREE.DoubleSide,
   });
   const teakMat = new THREE.MeshStandardMaterial({
@@ -1829,12 +1871,14 @@ export function buildParametricSpeedboatGroup(): {
     map: teakTex,
     roughness: 0.68,
     metalness: 0.05,
+    flatShading: true,
   });
   const acrylicMat = new THREE.MeshPhysicalMaterial({
     color: "#0b192c",
     metalness: 0.15,
     roughness: 0.06,
     clearcoat: 1.0,
+    flatShading: true,
     transparent: true,
     opacity: 0.76,
     depthWrite: false,
@@ -1844,12 +1888,14 @@ export function buildParametricSpeedboatGroup(): {
     color: "#e2e8f0",
     metalness: 0.92,
     roughness: 0.18,
+    flatShading: true,
   });
   const cowlingMat = new THREE.MeshPhysicalMaterial({
     color: "#0f172a",
     metalness: 0.65,
     roughness: 0.22,
     clearcoat: 0.95,
+    flatShading: true,
   });
   disposables.push(hullGelcoatMat, stripeMat, teakMat, acrylicMat, stainlessMat, cowlingMat);
 
@@ -2058,11 +2104,13 @@ export function buildExplorerSuitGroup(suitColor: string): {
     roughness: 0.42,
     metalness: 0.22,
     clearcoat: 0.35,
+    flatShading: true,
   });
   const armorMat = new THREE.MeshStandardMaterial({
     color: "#334155",
     roughness: 0.34,
     metalness: 0.62,
+    flatShading: true,
   });
   const helmetMat = new THREE.MeshPhysicalMaterial({
     color: "#f8fafc",
@@ -2070,16 +2118,18 @@ export function buildExplorerSuitGroup(suitColor: string): {
     metalness: 0.25,
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
+    flatShading: true,
   });
   const visorMat = new THREE.MeshPhysicalMaterial({
     color: "#0c1929",
     roughness: 0.06,
     metalness: 0.88,
     clearcoat: 1.0,
+    flatShading: true,
   });
   disposables.push(suitMat, armorMat, helmetMat, visorMat);
 
-  // Contoured torso Lathe
+  // Contoured faceted torso Lathe
   const torsoPts = [
     new THREE.Vector2(0.02, 0.34),
     new THREE.Vector2(0.21, 0.4),
@@ -2088,7 +2138,7 @@ export function buildExplorerSuitGroup(suitColor: string): {
     new THREE.Vector2(0.16, 1.06),
     new THREE.Vector2(0.02, 1.08),
   ];
-  const torsoGeo = new THREE.LatheGeometry(torsoPts, 24);
+  const torsoGeo = new THREE.LatheGeometry(torsoPts, 14);
   torsoGeo.scale(1.06, 1, 0.82);
   torsoGeo.computeVertexNormals();
   disposables.push(torsoGeo);
@@ -2096,12 +2146,12 @@ export function buildExplorerSuitGroup(suitColor: string): {
   torso.castShadow = true;
   group.add(torso);
 
-  // Smooth Helmet + Curved Wrap Visor
-  const headGeo = new THREE.SphereGeometry(0.215, 28, 22);
+  // Crisp Faceted Helmet + Wrap Visor
+  const headGeo = new THREE.SphereGeometry(0.215, 14, 10);
   const visorGeo = new THREE.SphereGeometry(
-    0.222,
-    24,
-    16,
+    0.224,
+    12,
+    8,
     -Math.PI * 0.36,
     Math.PI * 0.72,
     Math.PI * 0.28,

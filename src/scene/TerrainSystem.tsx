@@ -122,6 +122,8 @@ function InlandWaterMesh({
   fogHex: string;
 }) {
   const mat = useMemo(() => createInlandWaterMaterial(body.style), [body.style]);
+  const matRef = useRef<THREE.ShaderMaterial>(mat);
+  matRef.current = mat;
 
   useEffect(() => {
     mat.uniforms.uFogColor.value.set(fogHex);
@@ -156,7 +158,7 @@ function InlandWaterMesh({
   }, [geo]);
 
   useFrame((state) => {
-    mat.uniforms.uTime.value = state.clock.elapsedTime;
+    matRef.current.uniforms.uTime.value = state.clock.elapsedTime;
   });
 
   return (
@@ -277,6 +279,8 @@ export function TerrainSystem({
   const splatTextures = useMemo(() => createTerrainSplatTextures(maxAniso), [maxAniso]);
   const terrainMat = useMemo(() => createFlatTerrainMaterial(splatTextures), [splatTextures]);
   const oceanMat = useMemo(() => createOceanWaterMaterial(), []);
+  const oceanMatRef = useRef<THREE.ShaderMaterial>(oceanMat);
+  oceanMatRef.current = oceanMat;
   const roadTex = useMemo(() => createRoadTexture(maxAniso), [maxAniso]);
   const goreTex = useMemo(() => createGoreChevronTexture(maxAniso), [maxAniso]);
   const trackTex = useMemo(() => createRacetrackTexture(maxAniso), [maxAniso]);
@@ -370,6 +374,7 @@ export function TerrainSystem({
       const cMat = new THREE.MeshStandardMaterial({
         color: "#4a6b3b",
         roughness: 0.88,
+        flatShading: true,
       });
       const cMesh = new THREE.Mesh(cGeo, cMat);
       cMesh.name = `TerrainChunk_${chunk.key}`;
@@ -387,6 +392,7 @@ export function TerrainSystem({
       const rMat = new THREE.MeshStandardMaterial({
         color: "#282c32",
         roughness: 0.85,
+        flatShading: true,
       });
       const rMesh = new THREE.Mesh(rGeo, rMat);
       rMesh.name = "RoadSplineRibbon";
@@ -438,7 +444,7 @@ export function TerrainSystem({
   }, [tool, brushRadius, zonePreset, mode, fogHex, terrainMat, oceanMat]);
 
   useFrame((state) => {
-    oceanMat.uniforms.uTime.value = state.clock.elapsedTime;
+    oceanMatRef.current.uniforms.uTime.value = state.clock.elapsedTime;
   });
 
   useEffect(() => {
@@ -578,6 +584,7 @@ export function TerrainSystem({
             map={mode === "racetrack" ? trackTex : roadTex}
             roughness={0.84}
             metalness={0.05}
+            flatShading
             polygonOffset
             polygonOffsetFactor={-1}
             polygonOffsetUnits={-1}
@@ -593,6 +600,7 @@ export function TerrainSystem({
             map={goreTex}
             roughness={0.78}
             metalness={0.06}
+            flatShading
             polygonOffset
             polygonOffsetFactor={-2}
             polygonOffsetUnits={-2}
@@ -656,11 +664,12 @@ export function TerrainSystem({
                   emissiveIntensity={0.35}
                   roughness={0.35}
                   metalness={0.4}
+                  flatShading
                 />
               </mesh>
               <mesh position={[0, -2.4, 0]}>
-                <cylinderGeometry args={[0.28, 0.28, 4.8, 12]} />
-                <meshStandardMaterial color="#e2e8f0" roughness={0.5} />
+                <cylinderGeometry args={[0.28, 0.28, 4.8, 10]} />
+                <meshStandardMaterial color="#e2e8f0" roughness={0.5} flatShading />
               </mesh>
             </group>
           );
