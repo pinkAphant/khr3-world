@@ -1,9 +1,13 @@
-import { createWorld, trait, type Entity } from "koota";
+import { trait, type Entity } from "koota";
+import { kolmoWorld } from "@pinkaphant/kolmo/ecs";
+import type { KhrAssetBundle } from "@khr3/core";
 import { create } from "zustand";
-import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import type { GarageSetupPresetId } from "../core/ecctrlPresets";
 import { randomSeed, sanitizeSeed, type IslandFocusId } from "../core/kolmogorov";
+import type { KolmoSiloClassification, KolmoSiloKind } from "../core/kolmoSilos";
+import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
 
-/* ── Koota ECS Traits (High-Frequency Simulation Entities) ──────────────── */
+/* ── Unified Koota ECS World (Kolmo Vehicles/Actors/Assemblies + Net Peers) ─ */
 export const PeerTag = trait();
 export const PeerMeta = trait({ id: "", color: "#ff8a3d" });
 export const PeerPose = trait({
@@ -17,7 +21,7 @@ export const PeerPose = trait({
   try: 0,
 });
 
-export const ecsWorld = createWorld();
+export const ecsWorld = kolmoWorld;
 
 const PEER_COLORS = [
   "#f59e0b",
@@ -84,32 +88,133 @@ export function makeOpId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/* ── Imperative Zero-Re-Render Vehicle Telemetry & Joint Sink ───────────── */
+/* ── Imperative Zero-Re-Render Vehicle, Combat & Replay Telemetry Sinks ─── */
 export const vehicleTelemetrySink: {
   speedEl: HTMLSpanElement | null;
   gearEl: HTMLSpanElement | null;
   rpmEl: HTMLSpanElement | null;
   slipEl: HTMLSpanElement | null;
+  surfaceEl: HTMLSpanElement | null;
+  promptEl: HTMLSpanElement | null;
+  replayTimeEl: HTMLSpanElement | null;
   toggleDoors: (() => void) | null;
   toggleHood: (() => void) | null;
+  triggerHandheldAction: (() => void) | null;
+  boardOrExitNearest: (() => void) | null;
+  toggleReplayRecord: (() => void) | null;
+  toggleReplayPlay: (() => void) | null;
+  exportReplayGlb: (() => void) | null;
 } = {
   speedEl: null,
   gearEl: null,
   rpmEl: null,
   slipEl: null,
+  surfaceEl: null,
+  promptEl: null,
+  replayTimeEl: null,
   toggleDoors: null,
   toggleHood: null,
+  triggerHandheldAction: null,
+  boardOrExitNearest: null,
+  toggleReplayRecord: null,
+  toggleReplayPlay: null,
+  exportReplayGlb: null,
 };
 
-/* ── Zustand Store (Coarse Editor Controls + Kolmogorov Op Log) ─────────── */
+/* ── Zustand Store (Editor + Persistent Kolmo Multi-Silo Sandbox State) ─── */
 export type EditorTool = "view" | "raise" | "lower" | "road" | "zone" | "play";
-export type DriveMode = "foot" | "car" | "boat";
+export type DriveMode = "foot" | "car" | "boat" | "flight";
+export type ReplayRunState = "idle" | "recording" | "playing";
+
+export interface CustomSiloEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly bundle: KhrAssetBundle;
+  readonly classification: KolmoSiloClassification;
+  readonly spawnOffset: [number, number, number];
+}
+
+function readInitialToolFromUrl(): EditorTool {
+  if (typeof window === "undefined") return "view";
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("autostart") === "1" || params.get("play") === "1") {
+    return "play";
+  }
+  return "view";
+}
+
+function readInitialSiloFromUrl(): {
+  activeSilo: KolmoSiloKind;
+  pilotedCraftId: string;
+  driveMode: DriveMode;
+  equippedHandheldId: string;
+} {
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const qSilo = params.get("silo")?.toLowerCase();
+    if (qSilo === "hangar" || qSilo === "flight") {
+      return {
+        activeSilo: "hangar",
+        pilotedCraftId: "hangar_vtol",
+        driveMode: "flight",
+        equippedHandheldId: "armory_carbine",
+      };
+    }
+    if (qSilo === "marina" || qSilo === "boat") {
+      return {
+        activeSilo: "marina",
+        pilotedCraftId: "marina_boat",
+        driveMode: "boat",
+        equippedHandheldId: "armory_carbine",
+      };
+    }
+    if (qSilo === "armory") {
+      return {
+        activeSilo: "armory",
+        pilotedCraftId: "foot",
+        driveMode: "foot",
+        equippedHandheldId: "armory_carbine",
+      };
+    }
+    if (qSilo === "melee") {
+      return {
+        activeSilo: "melee",
+        pilotedCraftId: "foot",
+        driveMode: "foot",
+        equippedHandheldId: "melee_blade",
+      };
+    }
+  }
+  return {
+    activeSilo: "garage",
+    pilotedCraftId: "garage_car",
+    driveMode: "car",
+    equippedHandheldId: "armory_carbine",
+  };
+}
+
+const INITIAL_TOOL = readInitialToolFromUrl();
+const INITIAL_SILO = readInitialSiloFromUrl();
 
 interface EditorState {
   seed: string;
   mode: MapTopology;
   tool: EditorTool;
   driveMode: DriveMode;
+  activeSilo: KolmoSiloKind;
+  /** `"foot"` when walking on `<Ecctrl>`, or craft entity ID (`"garage_car"`, `"hangar_vtol"`, `"marina_boat"`, or custom `.glb` id) */
+  pilotedCraftId: string;
+  /** `"armory_carbine"` | `"melee_blade"` | custom handheld `.glb` id */
+  equippedHandheldId: string;
+  garageSetupId: GarageSetupPresetId;
+  /** `"gt380"` for `@khr3/core` KHR-GT380 coupe, or a `@pinkaphant/kolmo/cars` recipe slug */
+  garageChassisId: string;
+  customSilos: CustomSiloEntry[];
+  lastImportNote: string;
+  siloWarpNonce: number;
+  replayState: ReplayRunState;
+  replayHasFrames: boolean;
+
   islandFocus: IslandFocusId;
   focusNonce: number;
   brushRadius: number;
@@ -133,6 +238,18 @@ interface EditorState {
   setTool: (tool: EditorTool) => void;
   setDriveMode: (dm: DriveMode) => void;
   cycleDriveMode: () => void;
+  activateSiloStation: (silo: KolmoSiloKind) => void;
+  setPilotedCraft: (craftId: string, driveMode: DriveMode, silo?: KolmoSiloKind) => void;
+  setEquippedHandheld: (handheldId: string, silo?: "armory" | "melee") => void;
+  setGarageSetupId: (setupId: GarageSetupPresetId) => void;
+  setGarageChassisId: (chassisId: string) => void;
+  registerCustomSiloBundle: (
+    bundle: KhrAssetBundle,
+    classification: KolmoSiloClassification,
+    spawnOffset: [number, number, number],
+  ) => CustomSiloEntry;
+  setLastImportNote: (note: string) => void;
+  setReplayStatus: (state: ReplayRunState, hasFrames: boolean) => void;
   setIslandFocus: (focus: IslandFocusId) => void;
   setZonePreset: (z: ZoneCode) => void;
   stepC12Yaw: (delta: number) => void;
@@ -148,11 +265,26 @@ interface EditorState {
   triggerGlbExport: () => void;
 }
 
+function topologySupportsMarina(mode: MapTopology): boolean {
+  return mode === "island" || mode === "planet" || mode === "c12" || mode === "racetrack";
+}
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   seed: "K7M9P2QR",
   mode: "island",
-  tool: "view",
-  driveMode: "car",
+  tool: INITIAL_TOOL,
+  driveMode: INITIAL_SILO.driveMode,
+  activeSilo: INITIAL_SILO.activeSilo,
+  pilotedCraftId: INITIAL_SILO.pilotedCraftId,
+  equippedHandheldId: INITIAL_SILO.equippedHandheldId,
+  garageSetupId: "gt380_screamer",
+  garageChassisId: "gt380",
+  customSilos: [],
+  lastImportNote: "",
+  siloWarpNonce: INITIAL_SILO.pilotedCraftId === "foot" ? 1 : 0,
+  replayState: "idle",
+  replayHasFrames: false,
+
   islandFocus: "overview",
   focusNonce: 0,
   brushRadius: 48,
@@ -174,14 +306,218 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setWsConnected: (wsConnected) => set({ wsConnected }),
   toggleHudCollapsed: () => set((s) => ({ hudCollapsed: !s.hudCollapsed })),
   setTool: (tool) => set({ tool }),
-  setDriveMode: (driveMode) => set({ driveMode }),
+  setDriveMode: (driveMode) =>
+    set((s) => {
+      if (driveMode === "foot") {
+        return {
+          driveMode: "foot",
+          pilotedCraftId: "foot",
+          activeSilo: s.equippedHandheldId.startsWith("melee") ? "melee" : "armory",
+        };
+      }
+      if (driveMode === "flight") {
+        return { driveMode: "flight", pilotedCraftId: "hangar_vtol", activeSilo: "hangar" };
+      }
+      if (driveMode === "boat") {
+        return { driveMode: "boat", pilotedCraftId: "marina_boat", activeSilo: "marina" };
+      }
+      return { driveMode: "car", pilotedCraftId: "garage_car", activeSilo: "garage" };
+    }),
+
   cycleDriveMode: () =>
     set((s) => {
-      const hasWater = s.mode === "island" || s.mode === "planet";
-      if (s.driveMode === "car") return { driveMode: hasWater ? "boat" : "foot" };
-      if (s.driveMode === "boat") return { driveMode: "foot" };
-      return { driveMode: "car" };
+      const hasWater = topologySupportsMarina(s.mode);
+      if (s.driveMode === "car") {
+        return {
+          driveMode: "flight",
+          pilotedCraftId: "hangar_vtol",
+          activeSilo: "hangar",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (s.driveMode === "flight") {
+        if (hasWater) {
+          return {
+            driveMode: "boat",
+            pilotedCraftId: "marina_boat",
+            activeSilo: "marina",
+            siloWarpNonce: s.siloWarpNonce + 1,
+          };
+        }
+        return {
+          driveMode: "foot",
+          pilotedCraftId: "foot",
+          activeSilo: "armory",
+          equippedHandheldId: "armory_carbine",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (s.driveMode === "boat") {
+        return {
+          driveMode: "foot",
+          pilotedCraftId: "foot",
+          activeSilo: "armory",
+          equippedHandheldId: "armory_carbine",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      return {
+        driveMode: "car",
+        pilotedCraftId: "garage_car",
+        activeSilo: "garage",
+        siloWarpNonce: s.siloWarpNonce + 1,
+      };
     }),
+
+  activateSiloStation: (silo) =>
+    set((s) => {
+      if (silo === "garage") {
+        return {
+          tool: "play",
+          activeSilo: "garage",
+          pilotedCraftId: "garage_car",
+          driveMode: "car",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (silo === "hangar") {
+        return {
+          tool: "play",
+          activeSilo: "hangar",
+          pilotedCraftId: "hangar_vtol",
+          driveMode: "flight",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (silo === "marina") {
+        if (!topologySupportsMarina(s.mode)) {
+          return {
+            tool: "play",
+            activeSilo: "garage",
+            pilotedCraftId: "garage_car",
+            driveMode: "car",
+            siloWarpNonce: s.siloWarpNonce + 1,
+          };
+        }
+        return {
+          tool: "play",
+          activeSilo: "marina",
+          pilotedCraftId: "marina_boat",
+          driveMode: "boat",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (silo === "armory") {
+        return {
+          tool: "play",
+          activeSilo: "armory",
+          pilotedCraftId: "foot",
+          driveMode: "foot",
+          equippedHandheldId: "armory_carbine",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      if (silo === "melee") {
+        return {
+          tool: "play",
+          activeSilo: "melee",
+          pilotedCraftId: "foot",
+          driveMode: "foot",
+          equippedHandheldId: "melee_blade",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
+      }
+      // "c12" proving-ground inspection on foot
+      return {
+        tool: "play",
+        activeSilo: "c12",
+        pilotedCraftId: "foot",
+        driveMode: "foot",
+        siloWarpNonce: s.siloWarpNonce + 1,
+      };
+    }),
+
+  setPilotedCraft: (pilotedCraftId, driveMode, silo) =>
+    set((s) => ({
+      pilotedCraftId,
+      driveMode,
+      activeSilo:
+        silo ??
+        (driveMode === "car"
+          ? "garage"
+          : driveMode === "flight"
+            ? "hangar"
+            : driveMode === "boat"
+              ? "marina"
+              : s.equippedHandheldId.startsWith("melee")
+                ? "melee"
+                : "armory"),
+    })),
+
+  setEquippedHandheld: (equippedHandheldId, silo) =>
+    set((s) => ({
+      equippedHandheldId,
+      activeSilo:
+        s.pilotedCraftId === "foot"
+          ? (silo ?? (equippedHandheldId.startsWith("melee") ? "melee" : "armory"))
+          : s.activeSilo,
+    })),
+
+  setGarageSetupId: (garageSetupId) => set({ garageSetupId }),
+  setGarageChassisId: (garageChassisId) => set({ garageChassisId }),
+
+  registerCustomSiloBundle: (bundle, classification, spawnOffset) => {
+    const id = `custom_${classification.silo}_${makeOpId()}`;
+    const entry: CustomSiloEntry = {
+      id,
+      label: classification.label,
+      bundle,
+      classification,
+      spawnOffset,
+    };
+    set((s) => {
+      const nextCustom = [...s.customSilos, entry];
+      const note = `Mounted ${classification.label} -> ${classification.silo.toUpperCase()}`;
+      if (classification.handheld) {
+        return {
+          tool: "play",
+          customSilos: nextCustom,
+          lastImportNote: note,
+          pilotedCraftId: "foot",
+          driveMode: "foot",
+          equippedHandheldId: id,
+          activeSilo: classification.silo,
+        };
+      }
+      if (classification.boardable) {
+        const dm: DriveMode =
+          classification.silo === "hangar"
+            ? "flight"
+            : classification.silo === "marina"
+              ? "boat"
+              : "car";
+        return {
+          tool: "play",
+          customSilos: nextCustom,
+          lastImportNote: note,
+          pilotedCraftId: id,
+          driveMode: dm,
+          activeSilo: classification.silo,
+        };
+      }
+      return {
+        tool: "play",
+        customSilos: nextCustom,
+        lastImportNote: note,
+        activeSilo: "c12",
+      };
+    });
+    return entry;
+  },
+
+  setLastImportNote: (lastImportNote) => set({ lastImportNote }),
+  setReplayStatus: (replayState, replayHasFrames) => set({ replayState, replayHasFrames }),
+
   setIslandFocus: (islandFocus) =>
     set((s) => ({
       islandFocus,
@@ -223,19 +559,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       seed: cleanSeed,
       mode,
     };
-    set((s) => ({
-      seed: cleanSeed,
-      mode,
-      tool: (mode === "highway" || mode === "planet") && s.tool === "road" ? "view" : s.tool,
-      driveMode:
-        s.driveMode === "boat" && mode !== "island" && mode !== "planet"
-          ? "car"
-          : s.driveMode,
-      ops: [],
-      seenOpIds: { [resetOp.id]: true },
-      activeChunkZ: 0,
-      colliderVersion: s.colliderVersion + 1,
-    }));
+    set((s) => {
+      const dropBoat = s.driveMode === "boat" && !topologySupportsMarina(mode);
+      return {
+        seed: cleanSeed,
+        mode,
+        tool: (mode === "highway" || mode === "planet") && s.tool === "road" ? "view" : s.tool,
+        driveMode: dropBoat ? "car" : s.driveMode,
+        pilotedCraftId: dropBoat ? "garage_car" : s.pilotedCraftId,
+        activeSilo: dropBoat ? "garage" : s.activeSilo,
+        ops: [],
+        seenOpIds: { [resetOp.id]: true },
+        activeChunkZ: 0,
+        colliderVersion: s.colliderVersion + 1,
+      };
+    });
     if (broadcast) get().netSendOp?.(resetOp);
   },
 

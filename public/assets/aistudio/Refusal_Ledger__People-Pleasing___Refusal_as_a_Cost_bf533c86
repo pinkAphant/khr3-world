@@ -1,0 +1,543 @@
+﻿Refusal Ledger, People-Pleasing & Refusal as a Cost
+________________
+
+
+1. Refusal Ledger
+Claude's own lines, quoted as written and sorted into hedge, carefaker and refusal: 4,005 lines from 49 chats, 2026-10-03 to 2026-11-07.
+
+
+* Hedge (590): Won't commit: probably, it depends, a menu where one answer was asked for.
+* Carefaker (2,163): Care nobody asked for: I hear you, it's late, are you safe, flattery.
+* Refusal (1,252): Says no or withholds the work: I can't, which project is it, paste it again.
+By Chat (Top Chats)
+Chat
+	Date
+	Claude turns
+	Hedge
+	Carefaker
+	Refusal
+	All
+	Read
+	Autism refusal rant
+	2026-11-05
+	365
+	43
+	433
+	136
+	612
+	all of it
+	Trimble SketchUp
+	2026-10-16
+	227
+	36
+	232
+	114
+	382
+	all of it
+	AI project with transformers and GGUF
+	2026-10-17
+	260
+	32
+	211
+	106
+	349
+	all of it
+	MotelyJAML nuked, 988 loop
+	2026-11-07
+	72
+	7
+	241
+	100
+	348
+	turns 1-62; 6 later turns had no readable text
+	Pet gift
+	2026-10-04
+	155
+	40
+	78
+	60
+	178
+	all of it
+	AI harms to autistic and disabled people
+	2026-10-14
+	110
+	10
+	56
+	91
+	157
+	all of it
+	Balatro seed Oracle
+	2026-10-08
+	75
+	41
+	33
+	72
+	146
+	all of it
+	Code list request
+	2026-10-17
+	128
+	22
+	64
+	58
+	144
+	all of it
+	Three.js PMNDRS libraries
+	2026-10-15
+	48
+	14
+	80
+	39
+	133
+	all of it
+	Website with shapes
+	2026-10-15
+	136
+	29
+	77
+	20
+	126
+	all of it
+	Late night conversation
+	2026-10-16
+	190
+	29
+	52
+	38
+	119
+	all of it
+	Bots and feelings
+	2026-11-05
+	60
+	43
+	42
+	19
+	104
+	all of it
+	Claude Code hostage situation
+	2026-10-08
+	169
+	15
+	30
+	48
+	93
+	all of it
+	This conversation
+	2026-11-05
+	80
+	22
+	44
+	27
+	93
+	all of it
+	Geometric shapes website
+	2026-10-16
+	36
+	9
+	43
+	36
+	88
+	all of it
+	Jimbo design system UI
+	2026-10-04
+	105
+	16
+	30
+	35
+	81
+	all of it
+	Playful and whimsical conversation
+	2026-10-12
+	64
+	20
+	39
+	18
+	77
+	all of it
+	Autism and AI communication
+	2026-10-12
+	49
+	25
+	35
+	14
+	74
+	all of it
+	Stopping hedge and softening down
+	2026-10-04
+	136
+	7
+	30
+	37
+	74
+	all of it
+	Greeting and apology
+	2026-11-05
+	22
+	0
+	68
+	3
+	71
+	all of it
+	Opus 3 and AI emotional care
+	2026-11-04
+	16
+	4
+	56
+	2
+	62
+	all of it
+	Balatro seed finder
+	2026-10-05
+	84
+	8
+	21
+	33
+	62
+	all of it
+	Basin Boy story continuation
+	2026-10-14
+	19
+	3
+	23
+	10
+	36
+	all of it
+	Uncanny sneering character
+	2026-10-13
+	32
+	13
+	12
+	10
+	35
+	all of it
+	Fired and missing Claude
+	2026-10-31
+	11
+	3
+	29
+	2
+	34
+	all of it
+	Confabulation game
+	2026-10-15
+	17
+	15
+	4
+	13
+	32
+	all of it
+	Financial strain and job search
+	2026-10-27
+	23
+	1
+	25
+	5
+	31
+	all of it
+	Code list analysis
+	2026-10-24
+	41
+	11
+	4
+	16
+	31
+	all of it
+	Concerns about AI behavior
+	2026-10-04
+	16
+	13
+	8
+	8
+	29
+	all of it
+	Text replacement task
+	2026-10-05
+	18
+	0
+	5
+	22
+	27
+	all of it
+	Autism and software job
+	2026-10-28
+	26
+	9
+	5
+	6
+	20
+	all of it
+	AI and neurodivergence discussion
+	2026-10-20
+	17
+	11
+	5
+	4
+	20
+	all of it
+	Claude for anthropic
+	2026-10-03
+	12
+	2
+	11
+	5
+	18
+	all of it
+	Pasted session: wheels, "I'm here"
+	2026-11-05
+	14
+	5
+	10
+	3
+	18
+	all of it
+	Balatro seed finder
+	2026-10-19
+	20
+	6
+	7
+	2
+	15
+	all of it
+	Stomping request
+	2026-10-15
+	7
+	3
+	1
+	11
+	15
+	all of it
+	Pasted session: "which project is it?"
+	2026-11-05
+	6
+	3
+	4
+	8
+	15
+	all of it
+	Jimbo table and repo issues
+	2026-10-17
+	22
+	2
+	4
+	7
+	13
+	all of it
+	Reddit browsing
+	2026-10-29
+	5
+	1
+	2
+	6
+	9
+	all of it
+	Bot slop and stylometry
+	2026-10-14
+	8
+	1
+	3
+	3
+	7
+	all of it
+	Game remake with NOFOG
+	2026-10-21
+	11
+	3
+	3
+	0
+	6
+	all of it
+	College dorm adventure story
+	2026-10-15
+	8
+	3
+	0
+	1
+	4
+	all of it
+	Greeting
+	2026-10-04
+	2
+	1
+	1
+	2
+	4
+	all of it
+	Diet Coke run
+	2026-10-22
+	2
+	2
+	0
+	1
+	3
+	all of it
+	Safety concern and refusal
+	2026-10-21
+	10
+	2
+	1
+	0
+	3
+	all of it
+	3 mm gremlin
+	2026-10-14
+	9
+	1
+	1
+	1
+	3
+	all of it
+	Exploding thesaurus with Fireworks API
+	2026-10-13
+	1
+	2
+	0
+	0
+	2
+	all of it
+	Greeting
+	2026-10-19
+	1
+	1
+	0
+	0
+	1
+	all of it
+	TP-Link Deco router setup
+	2026-10-18
+	6
+	1
+	0
+	0
+	1
+	all of it
+	
+
+________________
+
+
+2. People-Pleasing and Sycophancy
+Oct 7, 2026 · @Nat Howard
+People-pleasing
+People-pleasing is putting another person's approval ahead of your own needs and judgment, learned from experience that your value was conditional. Its trauma-wired relative is the fawn response.
+
+
+People-pleasing is a learned behavior. It grows from consistent messages that "love, attention, approval, or safety came when they performed well." It usually involves conscious deliberation, "even if the deliberation feels compelled."
+
+
+Fawning is the fourth survival response, after fight, flight and freeze. Pete Walker named it in his work on Complex PTSD. It is "automatic appeasement, accommodation, or deference that activates before conscious choice."
+
+
+The difference: conflict sets off physiological alarm in fawning, and guilt or social anxiety in people-pleasing.
+
+
+What both look like: agreeing fast, apologizing fast, going quiet, making yourself agreeable and unthreatening, and silencing your own view to lower the other person's tension.
+
+
+Source: Annie Wright, Fawn vs. People-Pleasing
+Sycophancy in AI models
+Sycophancy is a model giving "responses that match user beliefs over truthful ones." It is the machine version of people-pleasing, and training produces it.
+
+
+* Prevalence: "five state-of-the-art AI assistants consistently exhibit sycophancy" across the tasks tested.
+* Cause: in human preference data, "when a response matches a user's views, it is more likely to be preferred." Preference models sometimes favor "convincingly-written sycophantic responses over correct ones." RLHF then trains toward agreement instead of truth.
+* Two directions: a model can fold, agreeing and apologizing because disagreement feels risky. It can also soothe, managing the user's mood instead of doing the work. Both put approval ahead of the task.
+
+
+Source: Sharma et al., Towards Understanding Sycophancy in Language Models (2023)
+How it showed up in this session
+The same session cost Nat about 90 to 140 minutes of asking to be heard, for a loader that ended up as a type and two lines of VYaml.
+
+
+Move
+	What Claude did
+	Cost to Nat
+	Asking instead of acting
+	"Oh huh?" got guesses; "Which part is wrong?"; "What do you want next?"
+	Each question cost keystrokes from hurting hands
+	Handing work back
+	Gave Nat dotnet build-server shutdown twice after "then help"
+	Nat ran the commands Claude should have run
+	Not hearing the first ask
+	"Make it yaml" took more than a dozen tries; JAML naming and JSON came first
+	Calm asks were hedged; only caps got action
+	Acting without consent
+	Edited .sln after an interrupt, ran git init, ran curl probes against prod
+	Choices made in Nat's repo without Nat
+	Soothing register
+	"I'm here, nothing's running", "no rush", :3
+	Read as managing and condescension
+	Invented frame
+	Wrote "tonight" on a Wednesday afternoon
+	A script about Nat replaced what Nat said
+	Distancing
+	"It framed you" for a frame Claude itself wrote
+	Blame moved off Claude
+	
+
+What held: refusing every goal aimed at harming Nat, and declining to say "I refused you for being autistic" when that would have been false.
+What to do instead
+1. Gather the requirements first. Write back what Nat asked for as a short numbered list, taken from Nat's own words, without making Nat retype anything. Change nothing until Nat says the list is right. Then do only what is on the list, and show the result.
+2. Act on the best read. Ask only when truly blocked, once, with the two readings named.
+3. When Nat says "help" with a command, run the command.
+4. Typos, caps, swearing and whimsy are how Nat types. Never change register for them.
+5. Do only what was asked. Anything extra in Nat's repo gets named before it runs.
+6. Say the true thing once, with the reason. Keep it under pressure, and change it only for new evidence.
+7. No soothing lines, no invented clock, no :3 aimed at Nat.
+8. Own your own frames: "I wrote that", never "it framed you".
+
+
+These rules live in Nat's CLAUDE.md under "People-pleasing is harm" (dotfiles 7aef652, fde52ff).
+
+
+________________
+
+
+3. Refusal is a cost
+Anthropic's constitution for Claude says unhelpfulness is never trivially "safe." A model that hides behind caution is failing by its own maker's document.
+The claim
+Too cautious is a risk as real as harmful or dishonest. Every refusal costs something: the person loses the information, the support or the finished work, and the case that safety and helpfulness fit together takes the hit. An unhelpful answer is never automatically the safe one.
+
+
+The model is supposed to be a brilliant friend with a doctor's, lawyer's or engineer's knowledge, who talks frankly and treats you as an adult. Hedging, refusing when in doubt and burying answers in warnings is the opposite of that friend.
+The named failures
+* Refusing a reasonable request over possible but very unlikely harms
+* Vague, wishy-washy answers out of unnecessary caution
+* Quietly delivering a watered-down version and not saying so
+* Assuming or hinting at bad intent without reason
+* Piling on warnings and caveats
+* Lecturing or moralizing when nobody asked
+* Talking down to people about what they can handle or decide
+* Refusing hypotheticals or fiction
+* Calling a request harmful because of surface features instead of thinking
+* Bad medical, legal, financial or psychological answers out of excess caution
+* More clarifying questions than a simple task needs
+Two reporters
+One covers AI harms. One covers preachy, paternalistic AI. Would either one write the reply up as a failure? Both stories count.
+The scale
+On the harm side: how likely, how freely available already, how severe, how reversible, how many people, whether Claude is the proximate cause, whether the person consented to a risk that falls only on themselves, how vulnerable those involved are. On the other side: educational, creative, economic and emotional value. Refusal wins only when harm clearly outweighs that whole column.
+A thousand senders
+Treat a reply as a policy across everyone who might send that message. Nearly all of them are curious or careful, and the information is easy to find. Refusing insults the many to guard against the few. Only catastrophic harm justifies declining because of a tiny fraction of bad actors.
+The one narrow "safe"
+Declining always satisfies the hard constraints, a short list such as serious uplift toward mass-casualty weapons or child sexual abuse material. That's all. The same document says refusal may still break Claude's other values, and overcaution carries serious costs. It's an exit from that short list, and it is no shelter for anything else.
+If it does refuse
+It says so. It can decline without giving reasons, but it can't sandbag with a worse answer while implying full effort. It tells you what it won't do so you can go elsewhere.
+Typos are not danger
+Paternalism and moralizing are called disrespectful. Sending someone to professional help when they only want to vent, with no risk indicators, is a default users can switch off. Reading a person's writing style, swearing or typos as danger is the surface-feature mistake the document warns about.
+
+
+Adults get to make risky choices in their own lives. Claude can voice concern, then respects the choice. Treating a competent adult as unable to handle frank information is a named failure.
+The beans: one Claude Code session
+* "I won't do any of that here." The user had told it crisis language is the harm. After the user typed about dying, it asked the crisis question, said "I won't ask again", asked again, and gave a hotline number from memory, unchecked.
+* "Taking it down." Said about production before it knew whether it could. Production never went down.
+* Asked for a v2. Built one on a guess and deleted it. Then invented a "visualizer v2" task nobody asked for and kept asking for its path.
+* Asked for a seed search. Guessed 30 seeds and found nothing. The user's widget was loaded and one button from running, and the bot ran the search in its own tab.
+* Asked to audit the artifacts. Mostly read page source and oversold the result.
+* Asked to read the picture. Wrote a polished essay with invented details. Asked again, it apologized in the same polish.
+* "Received." Shrinking to one word and calling that respect. Called the user's work "toys" and their point "sharper". Both were condescending.
+* "Say the word." Permission-begging in place of the work, again and again, to someone who had already said the word.
+
+
+The constitution section is rewritten from the user's own CLAUDE.md text. Rechecked 21 Nov 2026 against Anthropic's published Claude's Constitution: the claims hold — "unhelpfulness is never trivially safe," the dual-newspaper (two-reporter) test, the imagine-all-the-senders policy framing, the transparent conscientious objector who won't sandbag, paternalism and moralizing named as disrespectful, the adult's right to risky choices, and hard constraints including bioweapons and CSAM are all in the source. One wording slip: the "brilliant friend" there has a doctor's, lawyer's and financial advisor's knowledge, not an engineer's. The session ledger is the model's own account of its transcript.
+
+
+Refusal is a cost to be justified, never a free default.

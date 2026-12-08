@@ -1,5 +1,13 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
+import { CAR_RECIPE_PRESETS } from "@pinkaphant/kolmo/cars";
+import {
+  GARAGE_SETUP_ORDER,
+  GARAGE_SETUP_PRESETS,
+  type GarageSetupPresetId,
+} from "../core/ecctrlPresets";
 import { ISLAND_CAMERA_PRESETS, type IslandFocusId } from "../core/kolmogorov";
+import { KOLMO_SILO_META, type KolmoSiloKind } from "../core/kolmoSilos";
+import { ingestSiloGlbBytes } from "../core/siloLoader";
 import { useEditorStore, vehicleTelemetrySink, type EditorTool } from "../ecs/world";
 import type { MapTopology, ZoneCode } from "../types/protocol";
 
@@ -37,11 +45,28 @@ const ZONE_ITEMS: Array<{ id: ZoneCode; label: string }> = [
   { id: "SHAFT", label: "Shaft" },
 ];
 
+const PLAY_SILO_STATIONS: readonly KolmoSiloKind[] = [
+  "garage",
+  "hangar",
+  "marina",
+  "armory",
+  "melee",
+];
+
 export function ControlDock() {
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
   const driveMode = useEditorStore((s) => s.driveMode);
+  const activeSilo = useEditorStore((s) => s.activeSilo);
+  const pilotedCraftId = useEditorStore((s) => s.pilotedCraftId);
+  const equippedHandheldId = useEditorStore((s) => s.equippedHandheldId);
+  const garageSetupId = useEditorStore((s) => s.garageSetupId);
+  const garageChassisId = useEditorStore((s) => s.garageChassisId);
+  const customSilos = useEditorStore((s) => s.customSilos);
+  const lastImportNote = useEditorStore((s) => s.lastImportNote);
+  const replayState = useEditorStore((s) => s.replayState);
+  const replayHasFrames = useEditorStore((s) => s.replayHasFrames);
   const islandFocus = useEditorStore((s) => s.islandFocus);
   const brushRadius = useEditorStore((s) => s.brushRadius);
   const zonePreset = useEditorStore((s) => s.zonePreset);
@@ -55,7 +80,12 @@ export function ControlDock() {
   const rerollSeed = useEditorStore((s) => s.rerollSeed);
   const setMode = useEditorStore((s) => s.setMode);
   const setTool = useEditorStore((s) => s.setTool);
-  const cycleDriveMode = useEditorStore((s) => s.cycleDriveMode);
+  const activateSiloStation = useEditorStore((s) => s.activateSiloStation);
+  const setGarageSetupId = useEditorStore((s) => s.setGarageSetupId);
+  const setGarageChassisId = useEditorStore((s) => s.setGarageChassisId);
+  const setEquippedHandheld = useEditorStore((s) => s.setEquippedHandheld);
+  const registerCustomSiloBundle = useEditorStore((s) => s.registerCustomSiloBundle);
+  const setLastImportNote = useEditorStore((s) => s.setLastImportNote);
   const setIslandFocus = useEditorStore((s) => s.setIslandFocus);
   const setZonePreset = useEditorStore((s) => s.setZonePreset);
   const stepC12Yaw = useEditorStore((s) => s.stepC12Yaw);
@@ -64,9 +94,25 @@ export function ControlDock() {
   const toggleHudCollapsed = useEditorStore((s) => s.toggleHudCollapsed);
   const triggerGlbExport = useEditorStore((s) => s.triggerGlbExport);
 
+  const glbInputRef = useRef<HTMLInputElement>(null);
+
+  const chassisOptions = useMemo(() => {
+    const items: Array<{ id: string; label: string }> = [{ id: "gt380", label: "KHR-GT380 Coupe" }];
+    const entries = Object.entries(CAR_RECIPE_PRESETS).slice(0, 6);
+    for (const [slug, rec] of entries) {
+      items.push({ id: slug, label: rec.label });
+    }
+    return items;
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === "INPUT") return;
+      if (
+        document.activeElement?.tagName === "INPUT" ||
+        document.activeElement?.tagName === "SELECT"
+      ) {
+        return;
+      }
 
       if ((e.metaKey || e.ctrlKey) && e.code === "KeyZ") {
         e.preventDefault();
@@ -118,6 +164,27 @@ export function ControlDock() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setTool, stepBrushRadius, stepC12Yaw, toggleHudCollapsed, undoLastOp]);
 
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    void file
+      .arrayBuffer()
+      .then((buf) => ingestSiloGlbBytes(buf, file.name))
+      .then(({ bundle, classification }) => {
+        const ringAngle = (customSilos.length % 8) * (Math.PI * 0.25);
+        const offset: [number, number, number] = [
+          Math.cos(ringAngle) * 5.2,
+          0.35,
+          4.5 + Math.sin(ringAngle) * 5.2,
+        ];
+        registerCustomSiloBundle(bundle, classification, offset);
+      })
+      .catch(() => {
+        setLastImportNote("GLB import failed");
+      });
+  };
+
   if (hudCollapsed) {
     return (
       <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 pointer-events-auto">
@@ -133,9 +200,19 @@ export function ControlDock() {
   }
 
   const isPlanet = mode === "planet";
+  const hasWater = mode === "island" || mode === "planet" || mode === "c12" || mode === "racetrack";
 
   return (
     <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-20 w-max max-w-[96vw] pointer-events-auto select-none flex flex-col items-center gap-1">
+      <input
+        ref={glbInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        onChange={handleFileChange}
+        className="hidden"
+        aria-label="Import Khronos GLB Silo Asset"
+      />
+
       {mode === "island" && tool !== "play" && (
         <div
           aria-label="Island biome camera views"
@@ -159,6 +236,228 @@ export function ControlDock() {
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Kolmo Multi-Silo Station Strip & Active Silo Controls */}
+      {tool === "play" && (
+        <div
+          aria-label="Kolmo Engine Silos"
+          className="flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1 bg-[#0b0e12] text-slate-200 border border-[#232a34] text-xs font-mono tabular-nums"
+        >
+          <span className="text-slate-400 whitespace-nowrap">Silos</span>
+          <div className="flex items-center gap-0.5 shrink-0">
+            {PLAY_SILO_STATIONS.map((siloId) => {
+              const disabled = siloId === "marina" && !hasWater;
+              const active = activeSilo === siloId;
+              const meta = KOLMO_SILO_META[siloId];
+              return (
+                <button
+                  key={siloId}
+                  type="button"
+                  disabled={disabled}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    activateSiloStation(siloId);
+                  }}
+                  className={`px-2 py-0.5 border transition-colors whitespace-nowrap shrink-0 ${
+                    disabled
+                      ? "bg-[#0d1117] text-slate-600 border-[#1a2028] cursor-not-allowed"
+                      : active
+                        ? "bg-[#1e293b] text-amber-300 border-amber-500/70"
+                        : "bg-[#11161d] text-slate-300 border-[#232a34] hover:text-white"
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              vehicleTelemetrySink.boardOrExitNearest?.();
+            }}
+            className="px-2 py-0.5 bg-[#141922] text-sky-300 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+          >
+            {pilotedCraftId === "foot" ? "Board [E]" : "Exit [E]"}
+          </button>
+
+          {driveMode === "car" && (
+            <>
+              <span className="text-[#28313d]" aria-hidden="true">
+                |
+              </span>
+              <select
+                aria-label="Garage vehicle chassis"
+                value={garageChassisId}
+                onChange={(e) => {
+                  setGarageChassisId(e.target.value);
+                  e.currentTarget.blur();
+                }}
+                className="px-1.5 py-0.5 bg-[#12171f] text-slate-200 border border-[#28313d] focus:outline-none focus:border-amber-400 text-xs font-mono"
+              >
+                {chassisOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Ecctrl dynamics curve preset"
+                value={garageSetupId}
+                onChange={(e) => {
+                  setGarageSetupId(e.target.value as GarageSetupPresetId);
+                  e.currentTarget.blur();
+                }}
+                className="px-1.5 py-0.5 bg-[#12171f] text-amber-300 border border-[#28313d] focus:outline-none focus:border-amber-400 text-xs font-mono"
+              >
+                {GARAGE_SETUP_ORDER.map((id) => (
+                  <option key={id} value={id}>
+                    {GARAGE_SETUP_PRESETS[id].label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  vehicleTelemetrySink.toggleDoors?.();
+                }}
+                className="px-2 py-0.5 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+              >
+                Doors [O]
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  vehicleTelemetrySink.toggleHood?.();
+                }}
+                className="px-2 py-0.5 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+              >
+                Hood [U]
+              </button>
+            </>
+          )}
+
+          {driveMode === "flight" && (
+            <>
+              <span className="text-[#28313d]" aria-hidden="true">
+                |
+              </span>
+              <span className="text-slate-300 whitespace-nowrap">
+                WASD Tilt/Yaw · Space Up · Shift Down · V View
+              </span>
+            </>
+          )}
+
+          {pilotedCraftId === "foot" && (
+            <>
+              <span className="text-[#28313d]" aria-hidden="true">
+                |
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  vehicleTelemetrySink.triggerHandheldAction?.();
+                }}
+                className="px-2 py-0.5 bg-[#1e293b] text-amber-300 border border-amber-500/60 hover:text-white whitespace-nowrap shrink-0"
+              >
+                {equippedHandheldId.startsWith("melee") ? "Swing Blade [F]" : "Fire Carbine [F]"}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  const next =
+                    equippedHandheldId === "melee_blade" ? "armory_carbine" : "melee_blade";
+                  setEquippedHandheld(next, next === "melee_blade" ? "melee" : "armory");
+                }}
+                className="px-2 py-0.5 bg-[#141922] text-slate-300 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+              >
+                Swap [G]
+              </button>
+              <span
+                ref={(el) => {
+                  vehicleTelemetrySink.promptEl = el;
+                }}
+                className="text-sky-300 whitespace-nowrap"
+              />
+            </>
+          )}
+
+          <span className="text-[#28313d]" aria-hidden="true">
+            |
+          </span>
+
+          <button
+            type="button"
+            onClick={() => glbInputRef.current?.click()}
+            className="px-2 py-0.5 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+          >
+            Import .GLB
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              vehicleTelemetrySink.toggleReplayRecord?.();
+            }}
+            className={`px-2 py-0.5 border whitespace-nowrap shrink-0 ${
+              replayState === "recording"
+                ? "bg-[#3b1219] text-rose-300 border-rose-500/70"
+                : "bg-[#141922] text-slate-300 border-[#28313d] hover:text-white"
+            }`}
+          >
+            {replayState === "recording" ? "Stop Rec" : "Rec"}
+          </button>
+
+          {replayHasFrames && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  vehicleTelemetrySink.toggleReplayPlay?.();
+                }}
+                className={`px-2 py-0.5 border whitespace-nowrap shrink-0 ${
+                  replayState === "playing"
+                    ? "bg-[#1e293b] text-sky-300 border-sky-400/70"
+                    : "bg-[#141922] text-slate-300 border-[#28313d] hover:text-white"
+                }`}
+              >
+                {replayState === "playing" ? "Stop Replay" : "Replay"}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  vehicleTelemetrySink.exportReplayGlb?.();
+                }}
+                className="px-2 py-0.5 bg-[#141922] text-amber-300 border border-[#28313d] hover:text-white whitespace-nowrap shrink-0"
+              >
+                Replay .GLB
+              </button>
+            </>
+          )}
+
+          {(replayState !== "idle" || replayHasFrames) && (
+            <span
+              ref={(el) => {
+                vehicleTelemetrySink.replayTimeEl = el;
+              }}
+              className="text-slate-400 whitespace-nowrap"
+            />
+          )}
+
+          {lastImportNote && (
+            <span className="text-emerald-300 whitespace-nowrap">{lastImportNote}</span>
+          )}
         </div>
       )}
 
@@ -253,6 +552,7 @@ export function ControlDock() {
               <span>R:{brushRadius}m</span>
               <button
                 type="button"
+                aria-label="Decrease terrain brush radius"
                 onClick={() => stepBrushRadius(-8)}
                 className="px-1.5 py-0.5 bg-[#141922] border border-[#28313d] hover:text-white rounded-none"
               >
@@ -260,6 +560,7 @@ export function ControlDock() {
               </button>
               <button
                 type="button"
+                aria-label="Increase terrain brush radius"
                 onClick={() => stepBrushRadius(8)}
                 className="px-1.5 py-0.5 bg-[#141922] border border-[#28313d] hover:text-white rounded-none"
               >
@@ -308,42 +609,17 @@ export function ControlDock() {
               |
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={cycleDriveMode}
-                className="px-2 py-1 bg-[#1e293b] text-amber-300 border border-amber-500/60 hover:text-white rounded-none whitespace-nowrap shrink-0"
+              <span
+                ref={(el) => {
+                  vehicleTelemetrySink.speedEl = el;
+                }}
+                className="text-sky-300 whitespace-nowrap"
               >
-                {driveMode === "car"
-                  ? "GT-380 [E]"
-                  : driveMode === "boat"
-                    ? "Boat [E]"
-                    : "Foot [E]"}
-              </button>
+                0 km/h
+              </span>
 
-              {driveMode === "car" && (
+              {(driveMode === "car" || driveMode === "flight") && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => vehicleTelemetrySink.toggleDoors?.()}
-                    className="px-2 py-1 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white hover:border-slate-500 rounded-none whitespace-nowrap shrink-0"
-                  >
-                    Doors [O]
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => vehicleTelemetrySink.toggleHood?.()}
-                    className="px-2 py-1 bg-[#141922] text-slate-200 border border-[#28313d] hover:text-white hover:border-slate-500 rounded-none whitespace-nowrap shrink-0"
-                  >
-                    Hood [U]
-                  </button>
-                  <span
-                    ref={(el) => {
-                      vehicleTelemetrySink.speedEl = el;
-                    }}
-                    className="text-sky-300 whitespace-nowrap"
-                  >
-                    0 km/h
-                  </span>
                   <span className="text-slate-600" aria-hidden="true">
                     ·
                   </span>
@@ -353,8 +629,13 @@ export function ControlDock() {
                     }}
                     className="text-amber-300 whitespace-nowrap"
                   >
-                    GN
+                    {driveMode === "flight" ? "Alt 0m" : "GN"}
                   </span>
+                </>
+              )}
+
+              {driveMode === "car" && (
+                <>
                   <span className="text-slate-600" aria-hidden="true">
                     ·
                   </span>
@@ -377,23 +658,19 @@ export function ControlDock() {
                   >
                     Slip 0%
                   </span>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    ref={(el) => {
+                      vehicleTelemetrySink.surfaceEl = el;
+                    }}
+                    className="text-slate-400 whitespace-nowrap"
+                  >
+                    Dry Tarmac Slick
+                  </span>
                 </>
               )}
-
-              {driveMode === "boat" && (
-                <span
-                  ref={(el) => {
-                    vehicleTelemetrySink.speedEl = el;
-                  }}
-                  className="text-sky-300 whitespace-nowrap"
-                >
-                  0 km/h
-                </span>
-              )}
-
-              <span className="text-slate-400 whitespace-nowrap">
-                · WASD · Space · R
-              </span>
             </div>
           </>
         )}
@@ -409,7 +686,7 @@ export function ControlDock() {
               onClick={triggerGlbExport}
               className="px-2 py-1 bg-[#141922] text-slate-300 border border-[#28313d] hover:text-white rounded-none whitespace-nowrap shrink-0"
             >
-              GLB
+              World GLB
             </button>
           )}
 
@@ -432,6 +709,7 @@ export function ControlDock() {
 
           <button
             type="button"
+            aria-label="Hide Controls [H]"
             onClick={toggleHudCollapsed}
             className="px-2 py-1 bg-[#141922] text-slate-400 border border-[#28313d] hover:text-white rounded-none whitespace-nowrap shrink-0"
           >

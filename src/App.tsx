@@ -21,6 +21,7 @@ import {
   getPlanetoidSpecs,
   type PlanetoidSpec,
 } from "./core/planetoids";
+import { ingestSiloGlbBytes } from "./core/siloLoader";
 import { ecsWorld, useEditorStore } from "./ecs/world";
 import { usePartySync } from "./net/usePartySync";
 import { PlanetSystem } from "./scene/PlanetSystem";
@@ -419,7 +420,19 @@ export function App() {
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
+  const activeSilo = useEditorStore((s) => s.activeSilo);
+  const pilotedCraftId = useEditorStore((s) => s.pilotedCraftId);
+  const registerCustomSiloBundle = useEditorStore((s) => s.registerCustomSiloBundle);
+  const setLastImportNote = useEditorStore((s) => s.setLastImportNote);
+  const customCount = useEditorStore((s) => s.customSilos.length);
   const orbitRef = useRef<OrbitControlsImpl>(null);
+  const [dragActive, setDragActive] = useState(false);
+
+  useEffect(() => {
+    document.body.dataset.state = tool === "play" ? "playing" : "editing";
+    document.body.dataset.silo = activeSilo;
+    document.body.dataset.craft = pilotedCraftId;
+  }, [tool, activeSilo, pilotedCraftId]);
 
   const fallbackSampler = useMemo(() => {
     const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
@@ -464,9 +477,46 @@ export function App() {
     floorSamplerRef.current = fn;
   }, []);
 
+  const handleDropGlb = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDragActive(false);
+      const file = Array.from(e.dataTransfer.files).find((f) =>
+        /\.(glb|gltf)$/i.test(f.name),
+      );
+      if (!file) return;
+      void file
+        .arrayBuffer()
+        .then((buf) => ingestSiloGlbBytes(buf, file.name))
+        .then(({ bundle, classification }) => {
+          const ringAngle = (customCount % 8) * (Math.PI * 0.25);
+          const offset: [number, number, number] = [
+            Math.cos(ringAngle) * 5.2,
+            0.35,
+            4.5 + Math.sin(ringAngle) * 5.2,
+          ];
+          registerCustomSiloBundle(bundle, classification, offset);
+        })
+        .catch(() => {
+          setLastImportNote("GLB import failed");
+        });
+    },
+    [customCount, registerCustomSiloBundle, setLastImportNote],
+  );
+
   return (
     <WorldProvider world={ecsWorld}>
-      <div className="relative w-full h-full overflow-hidden bg-[#0b1320]">
+      <div
+        className="relative w-full h-full overflow-hidden bg-[#0b1320]"
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragActive) setDragActive(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragActive(false);
+        }}
+        onDrop={handleDropGlb}
+      >
         <Canvas
           frameloop={IS_SOFTWARE_GL ? (tool === "play" ? "never" : "demand") : "always"}
           shadows={!IS_SOFTWARE_GL}
@@ -525,35 +575,71 @@ export function App() {
             />
           )}
 
-          <PhysicsWorld gravity={[0, 0, 0]}>
-            {mode === "planet" ? (
-              <PlanetSystem
-                onSpawnReady={handleSpawnReady}
-                onBoatSpawnReady={handleBoatSpawnReady}
-                onPortalPose={handlePortalPose}
-              />
-            ) : (
-              <TerrainSystem
-                onSpawnReady={handleSpawnReady}
-                onBoatSpawnReady={handleBoatSpawnReady}
-                onPortalPose={handlePortalPose}
-                onFloorSamplerReady={handleFloorSamplerReady}
-                setOrbitEnabled={setOrbitEnabled}
-              />
-            )}
+          <WorldProvider world={ecsWorld}>
+            <PhysicsWorld gravity={[0, 0, 0]}>
+              {mode === "planet" ? (
+                <PlanetSystem
+                  onSpawnReady={handleSpawnReady}
+                  onBoatSpawnReady={handleBoatSpawnReady}
+                  onPortalPose={handlePortalPose}
+                />
+              ) : (
+                <TerrainSystem
+                  onSpawnReady={handleSpawnReady}
+                  onBoatSpawnReady={handleBoatSpawnReady}
+                  onPortalPose={handlePortalPose}
+                  onFloorSamplerReady={handleFloorSamplerReady}
+                  setOrbitEnabled={setOrbitEnabled}
+                />
+              )}
 
-            <PlayerRig
-              spawnPoint={spawnPoint}
-              boatSpawn={boatSpawn}
-              portalPose={portalPose}
-              floorSamplerRef={floorSamplerRef}
-              netRef={netRef}
-            />
-          </PhysicsWorld>
+              <PlayerRig
+                spawnPoint={spawnPoint}
+                boatSpawn={boatSpawn}
+                portalPose={portalPose}
+                floorSamplerRef={floorSamplerRef}
+                netRef={netRef}
+              />
+            </PhysicsWorld>
+          </WorldProvider>
         </Canvas>
+
+        {/* Gaze-routed center reticle strictly while on Foot with Armory or Melee silo active */}
+        {tool === "play" && pilotedCraftId === "foot" && (
+          <div
+            aria-hidden="true"
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <circle
+                cx="12"
+                cy="12"
+                r="6"
+                stroke={activeSilo === "melee" ? "#c084fc" : "#38bdf8"}
+                strokeWidth="1.5"
+                strokeOpacity="0.85"
+              />
+              <circle
+                cx="12"
+                cy="12"
+                r="1.5"
+                fill={activeSilo === "melee" ? "#f59e0b" : "#f8fafc"}
+              />
+            </svg>
+          </div>
+        )}
+
+        {dragActive && (
+          <div className="fixed inset-0 z-30 pointer-events-none flex items-center justify-center bg-[#0b0e12]/85 border-2 border-sky-400">
+            <div className="px-5 py-3 bg-[#11161d] border border-[#28313d] text-sm font-mono text-sky-300">
+              Drop Khronos .GLB to classify &amp; mount into Kolmo Silo (Garage · Hangar · Marina · Armory · Melee · C12)
+            </div>
+          </div>
+        )}
 
         <ControlDock />
       </div>
     </WorldProvider>
   );
 }
+

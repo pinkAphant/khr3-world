@@ -222,6 +222,9 @@ export function stepWatercraftHydrodynamics(
   dt: number,
 ): void {
   if (!body.isValid() || dt <= 0) return;
+  const bodyMass = body.mass();
+  // Wait until Rapier has stepped initial collider mass dirty-flags (prevents Frame-0 6kg impulse launch)
+  if (!(bodyMass > 25)) return;
   const clampedDt = Math.min(dt, 1 / 30);
 
   const tr = body.translation();
@@ -237,8 +240,10 @@ export function stepWatercraftHydrodynamics(
   _fwd.set(0, 0, 1).applyQuaternion(_quat);
   _right.set(1, 0, 0).applyQuaternion(_quat);
 
-  const totalHullVolume = 3.6; // m^3 -> ~3,690 kg max displacement vs ~680 kg boat mass
+  // Displace ~3.3x hull weight at full deck submersion -> ~30% static draft equilibrium
+  const totalHullVolume = (bodyMass * 3.3) / Math.max(500, surface.densityKgM3);
   const stationVol = totalHullVolume / HULL_STATIONS.length;
+  const stationMass = bodyMass / HULL_STATIONS.length;
   const stationHalfH = 0.36;
   const lv = body.linvel();
   const av = body.angvel();
@@ -253,7 +258,7 @@ export function stepWatercraftHydrodynamics(
     if (frac <= 0) continue;
 
     submergedSum += frac;
-    const buoyMag = surface.densityKgM3 * stationVol * frac * gMag;
+    const buoyImpulse = surface.densityKgM3 * stationVol * frac * gMag * clampedDt;
 
     // Point velocity v + w x r relative to orbital wave velocity
     _torqueArm.subVectors(_stationWorld, _pos);
@@ -262,9 +267,11 @@ export function stepWatercraftHydrodynamics(
     const vz = lv.z + (av.x * _torqueArm.y - av.y * _torqueArm.x) - _relVel.z;
 
     const vertSpeed = vx * _up.x + vy * _up.y + vz * _up.z;
-    const slamDamp = vertSpeed < 0 ? -vertSpeed * 520 * frac : -vertSpeed * 260 * frac;
+    const rawDampImpulse = (vertSpeed < 0 ? -vertSpeed * 340 : -vertSpeed * 180) * frac * clampedDt;
+    const maxDampImpulse = stationMass * Math.abs(vertSpeed) * 0.55;
+    const dampImpulse = THREE.MathUtils.clamp(rawDampImpulse, -maxDampImpulse, maxDampImpulse);
 
-    _force.copy(_up).multiplyScalar((buoyMag + slamDamp) * clampedDt);
+    _force.copy(_up).multiplyScalar(buoyImpulse + dampImpulse);
     body.applyImpulseAtPoint(
       { x: _force.x, y: _force.y, z: _force.z },
       { x: _stationWorld.x, y: _stationWorld.y, z: _stationWorld.z },
@@ -274,12 +281,17 @@ export function stepWatercraftHydrodynamics(
 
   const avgSub = submergedSum / HULL_STATIONS.length;
   if (avgSub > 0.01) {
-    // Anisotropic hull keel lateral drag vs low longitudinal skin drag
+    // Anisotropic hull keel lateral drag vs low longitudinal skin drag (clamped to passive bounds)
     const fwdSpeed = lv.x * _fwd.x + lv.y * _fwd.y + lv.z * _fwd.z;
     const latSpeed = lv.x * _right.x + lv.y * _right.y + lv.z * _right.z;
 
-    const keelImpulse = -latSpeed * (2150 + Math.abs(latSpeed) * 480) * avgSub * clampedDt;
-    const skinImpulse = -fwdSpeed * (68 + Math.abs(fwdSpeed) * 14.5) * avgSub * clampedDt;
+    const maxLatImp = bodyMass * Math.abs(latSpeed) * 0.78;
+    const rawKeelImp = -latSpeed * (1850 + Math.abs(latSpeed) * 320) * avgSub * clampedDt;
+    const keelImpulse = THREE.MathUtils.clamp(rawKeelImp, -maxLatImp, maxLatImp);
+
+    const maxFwdImp = bodyMass * Math.abs(fwdSpeed) * 0.45;
+    const rawSkinImp = -fwdSpeed * (68 + Math.abs(fwdSpeed) * 14.5) * avgSub * clampedDt;
+    const skinImpulse = THREE.MathUtils.clamp(rawSkinImp, -maxFwdImp, maxFwdImp);
 
     _force
       .copy(_right)
