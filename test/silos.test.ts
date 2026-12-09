@@ -261,37 +261,79 @@ test("Khronos .glb binary export and universal Silo loader round-trip rigged and
   assert.equal(ingestedCarbine.classification.silo, "armory");
   assert.ok(ingestedCarbine.bundle.socketPoses.muzzle, "Muzzle socket must survive GLB round-trip");
 
-  // 3. Raw unnormalized non-[1,1,1] DCC scene falls back to @pinkaphant/kolmo/gate SI normalization
+  // 3. Creator Asset Agency: non-[1,1,1] DCC scene folds node scale 1:1 into vertices WITHOUT silently rescaling dimensions or forcing flatShading
+  const { readFile } = await import("node:fs/promises");
+  const { finalizeWorldGlbMount, inspectWorldGlbBytes } = await import("../src/index");
+
   const rawScene = new THREE.Scene();
   const nonUnitGroup = new THREE.Group();
-  nonUnitGroup.name = "raw_katana_export";
-  nonUnitGroup.scale.set(0.01, 0.01, 0.01); // Centimeter DCC export violating [1,1,1] SI rule
-  const bladeMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(8, 6, 95),
-    new THREE.MeshStandardMaterial({ color: 0x94a3b8 }),
+  nonUnitGroup.name = "authored_sculpture";
+  nonUnitGroup.scale.set(2, 2, 2); // Authored 2x node transform -> 1.0 x 2.0 x 1.0 m world bounds
+  const smoothMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 1.0, 0.5),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, flatShading: false }),
   );
-  bladeMesh.position.set(0, 12, 0);
-  nonUnitGroup.add(bladeMesh);
+  smoothMesh.position.set(0, 0.5, 0);
+  nonUnitGroup.add(smoothMesh);
   rawScene.add(nonUnitGroup);
   rawScene.updateMatrixWorld(true);
 
   const rawBytes = await exportSceneToRawGlb(rawScene);
-  const ingestedBlade = await ingestSiloGlbBytes(rawBytes, "cyber_katana_blade.glb");
-  assert.equal(ingestedBlade.gateNormalized, true, "Non-[1,1,1] raw GLB must auto-normalize via Kolmo Asset Gate");
-  assertSceneIdentityWorldScale(ingestedBlade.bundle.scene);
-  assert.equal(ingestedBlade.classification.silo, "melee");
+  const stagedRaw = await inspectWorldGlbBytes(rawBytes, "authored_sculpture.glb");
+  assert.equal(stagedRaw.hasNonUnitScale, true);
+  assert.ok(Math.abs(stagedRaw.sizeM[1] - 2.0) < 0.05, `Expected 2.0m authored height, got ${stagedRaw.sizeM[1]}`);
 
-  let bladeFlatCount = 0;
-  ingestedBlade.bundle.scene.traverse((obj) => {
+  const mountedAsIs = finalizeWorldGlbMount(stagedRaw);
+  assertSceneIdentityWorldScale(mountedAsIs.bundle.scene);
+  const boxAsIs = new THREE.Box3().setFromObject(mountedAsIs.bundle.scene);
+  const sizeAsIs = boxAsIs.getSize(new THREE.Vector3());
+  assert.ok(Math.abs(sizeAsIs.y - 2.0) < 0.05, "Default mount must preserve authored 2.0m world size without silent rescaling");
+
+  let preservedSmoothCount = 0;
+  mountedAsIs.bundle.scene.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
       if ("flatShading" in m) {
-        assert.equal(m.flatShading, true, "Ingested GLB meshes must enforce canonical Kolmo flatShading");
-        bladeFlatCount++;
+        assert.equal(m.flatShading, false, "Default mount must preserve creator smooth shading when applyFlatRgb555 is false");
+        preservedSmoothCount++;
       }
     }
   });
-  assert.ok(bladeFlatCount >= 1);
+  assert.ok(preservedSmoothCount >= 1);
+
+  // Explicit creator opt-in: cm -> m (x0.01) + applyFlatRgb555: true
+  const mountedCmFlat = finalizeWorldGlbMount(stagedRaw, {
+    explicitUnit: "cm",
+    applyFlatRgb555: true,
+  });
+  assertSceneIdentityWorldScale(mountedCmFlat.bundle.scene);
+  const sizeCm = new THREE.Box3().setFromObject(mountedCmFlat.bundle.scene).getSize(new THREE.Vector3());
+  assert.ok(Math.abs(sizeCm.y - 0.02) < 0.005, `Explicit cm->m bake must scale 2.0 -> 0.02m, got ${sizeCm.y}`);
+  mountedCmFlat.bundle.scene.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      if ("flatShading" in m) {
+        assert.equal(m.flatShading, true, "Opt-in applyFlatRgb555:true must enable flatShading");
+      }
+    }
+  });
+
+  // 4. Verify real uploaded /public/assets/glb/ drivable 4-wheel coupe & C12 12-gon light pole
+  const coupeBytes = await readFile("public/assets/glb/veh_coupe_group_b.glb");
+  const stagedCoupe = await inspectWorldGlbBytes(coupeBytes, "veh_coupe_group_b.glb");
+  assert.equal(stagedCoupe.hasNonUnitScale, false, "veh_coupe_group_b.glb must have [1, 1, 1] SI unit node scales");
+  assert.equal(stagedCoupe.siRangeValid, true, "veh_coupe_group_b.glb must fall cleanly inside SI meter bounds");
+  assert.ok(
+    stagedCoupe.sizeM[2] > 3.2 && stagedCoupe.sizeM[2] < 5.8,
+    `Expected SI coupe length in [3.2, 5.8] m, got ${stagedCoupe.sizeM[2]}`,
+  );
+  assert.equal(stagedCoupe.bundle.wheels.length, 4, "veh_coupe_group_b.glb must expose 4 drivable <KhrVehicle> wheels");
+  assert.equal(stagedCoupe.classification.silo, "garage");
+
+  const poleBytes = await readFile("public/assets/glb/L_LightPole_12gon.glb");
+  const mountedPole = await ingestSiloGlbBytes(poleBytes, "L_LightPole_12gon.glb");
+  assertSceneIdentityWorldScale(mountedPole.bundle.scene);
+  assert.ok(mountedPole.bundle.bodies.length >= 1, "Unrigged C12 street prop must receive fixed/physical body spec");
 });
 
 test("Canonical Kolmo flat-lit materials and 4x4 Bayer RGB555 NearestFilter textures hold across all built-in assets", () => {

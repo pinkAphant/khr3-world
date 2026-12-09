@@ -19,6 +19,7 @@ const packages = [
 ];
 
 export default defineConfig({
+  publicDir: false,
   build: {
     target: "es2022",
     outDir: "dist",

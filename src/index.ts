@@ -36,6 +36,39 @@ export {
 } from "./core/kolmogorov";
 
 export {
+  getIslandTectonicMassif,
+  evaluateTectonicMassifRelief,
+  getIslandAlpineRiver,
+  buildRiverRibbonGeometry,
+  createFacetedCliffOutcropGeometry,
+  generateWorldCliffOutcrops,
+  type CirqueBasinSpec,
+  type IslandTectonicMassif,
+  type RiverSampleNode,
+  type RiverCarveHit,
+  type IslandRiverSpline,
+  type CliffOutcropInstance,
+} from "./core/geologySplines";
+
+export {
+  evaluateCraterProfile,
+  applyValheimBrushToChunk,
+  applyCraterToChunk,
+  syncChunkRapierColumnHeights,
+  solveC12StructuralCollapse,
+  type CraterSample,
+  type ChunkGridSpec,
+  type CollapsedDebrisPiece,
+  type C12CollapseResult,
+} from "./core/destruction";
+
+export {
+  evaluateSafePlanarCameraFloor,
+  clampCameraOutsidePlanetoids,
+  clampOrbitCameraAndTarget,
+} from "./core/cameraGuard";
+
+export {
   FlatSpatialGrid,
   sminPoly,
   type SmoothMinOut,
@@ -100,7 +133,9 @@ export {
   transposeHeightfieldForRapier,
   sampleRapierHeightfield,
   createHeightfieldGeometry,
+  patchHeightfieldGeometryRegion,
   type HeightfieldLayout,
+  type DirtyGridRegion,
 } from "./core/heightfield";
 
 export {
@@ -166,14 +201,63 @@ export {
   type SiloHubLayout,
 } from "./core/kolmoSilos";
 
-export { applyKolmoFlatStyle, ingestSiloGlbBytes } from "./core/siloLoader";
+export {
+  CURATED_PUBLIC_GLB_CATALOG,
+  applyKolmoFlatStyle,
+  inspectWorldGlbBytes,
+  finalizeWorldGlbMount,
+  fetchPublicWorldGlb,
+  ingestSiloGlbBytes,
+  type CuratedPublicGlbEntry,
+  type StagedWorldGlb,
+  type WorldGlbMountOptions,
+} from "./core/siloLoader";
 
-export { quantizeRgb555BayerBuffer } from "./shaders/dcps2Terrain";
+export {
+  ecsWorld,
+  WorldImpulseTrait,
+  DebrisFragmentTrait,
+  applyWorldImpulse,
+  clearAllDebris,
+} from "./ecs/world";
+
+export {
+  quantizeRgb555BayerBuffer,
+  createFlatTerrainMaterial,
+  createOceanWaterMaterial,
+  createRiverWaterMaterial,
+  createInlandWaterMaterial,
+} from "./shaders/dcps2Terrain";
+
+export {
+  RCI_CELL_METRES,
+  RCI_STREET_METRES,
+  RCI_MIN_CELLS,
+  RCI_DEFAULT_TAP_CELLS,
+  RCI_MAX_CELLS,
+  getC12CyclotomicBasis,
+  snapRoadTangentToC12Yaw,
+  snapRciZoneBoxToC12,
+  computeZoneStreetTileLines,
+  buildRciZonePreviewLayout,
+  planRciZoneNetwork,
+  type C12CyclotomicBasis,
+  type SnappedRciZoneBox,
+  type RciZoneOpInput,
+  type RciGlbPlacement,
+  type RciColliderBox,
+  type RciLotOverlayDecal,
+  type PlannedRciNetwork,
+  type RciPreviewCell,
+} from "./core/rciZoning";
 
 export type {
   MapTopology,
+  ValheimBrushMode,
+  PiecePoseJSON,
   ZoneCode,
+  RciArchetype,
+  RciStyleFilter,
   MapOp,
   NetMessage,
 } from "./types/protocol";
-

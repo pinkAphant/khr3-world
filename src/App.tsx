@@ -11,6 +11,7 @@ import { seedFrom } from "@khr3/roads";
 import { clampOrbitCameraAndTarget } from "./core/cameraGuard";
 import { detectSoftwareGl } from "./core/glCapabilities";
 import {
+  CHUNK_SIZE,
   evaluateWildLand,
   ISLAND_CAMERA_PRESETS,
   sanitizeSeed,
@@ -21,7 +22,7 @@ import {
   getPlanetoidSpecs,
   type PlanetoidSpec,
 } from "./core/planetoids";
-import { ingestSiloGlbBytes } from "./core/siloLoader";
+import { inspectWorldGlbBytes } from "./core/siloLoader";
 import { ecsWorld, useEditorStore } from "./ecs/world";
 import { usePartySync } from "./net/usePartySync";
 import { PlanetSystem } from "./scene/PlanetSystem";
@@ -90,10 +91,9 @@ function SoftwareFramePacer() {
   return null;
 }
 
-/** Procedural Rayleigh/Mie Sky Dome synced with horizon fog & sun direction */
+/** Procedural Rayleigh/Mie Sky Dome sized to 135 km for uncaged NOFOG planetary-scale inspection */
 function AtmosphericSkyDome() {
   const mode = useEditorStore((s) => s.mode);
-  const { camera } = useThree();
   const meshRef = useRef<THREE.Mesh>(null);
 
   const skyMat = useMemo(
@@ -158,13 +158,19 @@ function AtmosphericSkyDome() {
   if (mode === "planet") return null;
 
   return (
-    <mesh ref={meshRef} material={skyMat} renderOrder={-10} frustumCulled={false} raycast={() => null}>
-      <sphereGeometry args={[20000, 32, 20]} />
+    <mesh
+      ref={meshRef}
+      material={skyMat}
+      renderOrder={-10}
+      frustumCulled={false}
+      raycast={() => null}
+    >
+      <sphereGeometry args={[135000, 32, 20]} />
     </mesh>
   );
 }
 
-/** Procedural PMREM studio environment reflection + clean long-horizon aerial fog */
+/** Procedural PMREM studio environment reflection + strict NOFOG atmosphere */
 function SceneAtmosphere() {
   const mode = useEditorStore((s) => s.mode);
   const { gl, scene } = useThree();
@@ -187,14 +193,14 @@ function SceneAtmosphere() {
           ? "#d4e6f7"
           : "#c2def6";
     scene.background = new THREE.Color(bgHex);
-    // NOFOG law: zero distance fog washout across all topologies
+    // NOFOG invariant: zero atmospheric curtain across all topologies
     scene.fog = null;
   }, [mode, scene]);
 
   return null;
 }
 
-/** Prevents editor OrbitControls camera or pivot from ever going underground or underwater */
+/** Uncaged anti-subterranean collision guard + live Forever Road editor-pan chunk streaming */
 function EditorCameraGuard({
   orbitRef,
   floorSamplerRef,
@@ -229,9 +235,18 @@ function EditorCameraGuard({
     const onChange = () => {
       if (guarding) return;
       guarding = true;
+      const st = useEditorStore.getState();
+
+      if (st.mode === "highway" && st.tool !== "play") {
+        const targetCz = Math.floor(ctrl.target.z / CHUNK_SIZE);
+        if (targetCz !== st.activeChunkZ) {
+          st.setActiveChunkZ(targetCz);
+        }
+      }
+
       const clamped = clampOrbitCameraAndTarget(
-        mode,
-        activeChunkZ,
+        st.mode,
+        st.activeChunkZ,
         camera.position,
         ctrl.target,
         floorSamplerRef.current,
@@ -257,6 +272,14 @@ function EditorCameraGuard({
     const ctrl = orbitRef.current;
     const st = useEditorStore.getState();
     if (!ctrl || st.tool === "play") return;
+
+    if (st.mode === "highway") {
+      const targetCz = Math.floor(ctrl.target.z / CHUNK_SIZE);
+      if (targetCz !== st.activeChunkZ) {
+        st.setActiveChunkZ(targetCz);
+      }
+    }
+
     if (
       clampOrbitCameraAndTarget(
         st.mode,
@@ -293,7 +316,6 @@ function TopologyCameraFramer({
   const goalPosRef = useRef(new THREE.Vector3(2380, 1420, 2860));
   const goalTargetRef = useRef(new THREE.Vector3(-60, 125, -80));
 
-  // Support optional ?focus=lake|oasis|desert|mountain|snow|overview deep-link on initial load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const qFocus = params.get("focus") as IslandFocusId | null;
@@ -302,7 +324,6 @@ function TopologyCameraFramer({
     }
   }, []);
 
-  // Cancel scripted glide immediately when user manually drags/zooms OrbitControls
   useEffect(() => {
     const ctrl = orbitRef.current;
     if (!ctrl) return;
@@ -349,8 +370,8 @@ function TopologyCameraFramer({
 
     animActiveRef.current = false;
     if (mode === "highway") {
-      camera.position.set(28, 42, -32);
-      orbitRef.current?.target.set(4, 14, 215);
+      camera.position.set(68, 92, -64);
+      orbitRef.current?.target.set(4, 14, 240);
     } else if (mode === "racetrack") {
       camera.position.set(255, 148, 275);
       orbitRef.current?.target.set(0, 10, 0);
@@ -422,9 +443,9 @@ export function App() {
   const tool = useEditorStore((s) => s.tool);
   const activeSilo = useEditorStore((s) => s.activeSilo);
   const pilotedCraftId = useEditorStore((s) => s.pilotedCraftId);
-  const registerCustomSiloBundle = useEditorStore((s) => s.registerCustomSiloBundle);
+  const reticleAimEnabled = useEditorStore((s) => s.reticleAimEnabled);
+  const setStagedGlb = useEditorStore((s) => s.setStagedGlb);
   const setLastImportNote = useEditorStore((s) => s.setLastImportNote);
-  const customCount = useEditorStore((s) => s.customSilos.length);
   const orbitRef = useRef<OrbitControlsImpl>(null);
   const [dragActive, setDragActive] = useState(false);
 
@@ -487,21 +508,16 @@ export function App() {
       if (!file) return;
       void file
         .arrayBuffer()
-        .then((buf) => ingestSiloGlbBytes(buf, file.name))
-        .then(({ bundle, classification }) => {
-          const ringAngle = (customCount % 8) * (Math.PI * 0.25);
-          const offset: [number, number, number] = [
-            Math.cos(ringAngle) * 5.2,
-            0.35,
-            4.5 + Math.sin(ringAngle) * 5.2,
-          ];
-          registerCustomSiloBundle(bundle, classification, offset);
+        .then((buf) => inspectWorldGlbBytes(buf, file.name))
+        .then((staged) => {
+          setStagedGlb(staged);
+          setLastImportNote(`Staged ${staged.cleanStem} for SI Gate review`);
         })
         .catch(() => {
-          setLastImportNote("GLB import failed");
+          setLastImportNote("GLB inspection failed");
         });
     },
-    [customCount, registerCustomSiloBundle, setLastImportNote],
+    [setStagedGlb, setLastImportNote],
   );
 
   return (
@@ -527,7 +543,7 @@ export function App() {
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.05,
           }}
-          camera={{ position: [2380, 1380, 2860], fov: 45, near: 1.0, far: 26000 }}
+          camera={{ position: [2380, 1380, 2860], fov: 45, near: 1.0, far: 160000 }}
         >
           {IS_SOFTWARE_GL && <SoftwareFramePacer />}
           <SceneAtmosphere />
@@ -566,12 +582,12 @@ export function App() {
               enableDamping={!IS_SOFTWARE_GL}
               dampingFactor={0.08}
               screenSpacePanning={false}
-              zoomSpeed={0.9}
+              zoomSpeed={1.05}
               rotateSpeed={0.78}
-              panSpeed={0.85}
-              maxDistance={7200}
-              minDistance={8}
-              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.475}
+              panSpeed={0.95}
+              maxDistance={90000}
+              minDistance={2}
+              maxPolarAngle={mode === "planet" ? Math.PI : Math.PI * 0.492}
             />
           )}
 
@@ -604,26 +620,31 @@ export function App() {
           </WorldProvider>
         </Canvas>
 
-        {/* Gaze-routed center reticle strictly while on Foot with Armory or Melee silo active */}
-        {tool === "play" && pilotedCraftId === "foot" && (
+        {/* World-Builder Center Aiming Reticle for Touch/Mobile & Precision Reticle Placement */}
+        {tool !== "play" && mode !== "planet" && reticleAimEnabled && (
           <div
             aria-hidden="true"
+            data-testid="world-builder-reticle"
             className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
           >
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
               <circle
-                cx="12"
-                cy="12"
-                r="6"
-                stroke={activeSilo === "melee" ? "#c084fc" : "#38bdf8"}
+                cx="14"
+                cy="14"
+                r="7.5"
+                stroke={tool === "crater" ? "#f97316" : "#38bdf8"}
                 strokeWidth="1.5"
-                strokeOpacity="0.85"
+                strokeOpacity="0.9"
               />
+              <line x1="14" y1="2" x2="14" y2="7" stroke="#f8fafc" strokeWidth="1.5" />
+              <line x1="14" y1="21" x2="14" y2="26" stroke="#f8fafc" strokeWidth="1.5" />
+              <line x1="2" y1="14" x2="7" y2="14" stroke="#f8fafc" strokeWidth="1.5" />
+              <line x1="21" y1="14" x2="26" y2="14" stroke="#f8fafc" strokeWidth="1.5" />
               <circle
-                cx="12"
-                cy="12"
-                r="1.5"
-                fill={activeSilo === "melee" ? "#f59e0b" : "#f8fafc"}
+                cx="14"
+                cy="14"
+                r="1.75"
+                fill={tool === "crater" ? "#f97316" : "#f59e0b"}
               />
             </svg>
           </div>
@@ -632,7 +653,7 @@ export function App() {
         {dragActive && (
           <div className="fixed inset-0 z-30 pointer-events-none flex items-center justify-center bg-[#0b0e12]/85 border-2 border-sky-400">
             <div className="px-5 py-3 bg-[#11161d] border border-[#28313d] text-sm font-mono text-sky-300">
-              Drop Khronos .GLB to classify &amp; mount into Kolmo Silo (Garage · Hangar · Marina · Armory · Melee · C12)
+              Drop Khronos .GLB to inspect SI dimensions &amp; mount into @khr3/world
             </div>
           </div>
         )}
@@ -642,4 +663,3 @@ export function App() {
     </WorldProvider>
   );
 }
-

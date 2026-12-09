@@ -24,6 +24,13 @@ import {
 } from "@khr3/c12";
 import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
 import {
+  getC12CyclotomicBasis,
+  planRciZoneNetwork,
+  RCI_CELL_METRES,
+  type PlannedRciNetwork,
+  type RciZoneOpInput,
+} from "./rciZoning";
+import {
   applyCraterToChunk,
   applyValheimBrushToChunk,
   evaluateCraterProfile,
@@ -481,6 +488,7 @@ export interface BuiltWorld {
   zones: ZonePlacement[];
   c12Pieces: PlacedPiece[];
   c12Batches: InstanceBatch[];
+  rciNetwork: PlannedRciNetwork;
   trees: ClutterInstance[];
   boulders: ClutterInstance[];
   sampleSeabedOrGround: (x: number, z: number) => number;
@@ -1444,6 +1452,16 @@ function buildChunkLocalOpsKey(
       ) {
         parts += `|Z${op.code},${op.x},${op.z},${op.rot},${op.yawStep ?? 0}`;
       }
+    } else if (op.t === "rci_zone") {
+      const reach = Math.hypot(op.widthCells, op.depthCells) * RCI_CELL_METRES * 0.5 + 48;
+      if (
+        op.cx + reach >= minX &&
+        op.cx - reach <= maxX &&
+        op.cz + reach >= minZ &&
+        op.cz - reach <= maxZ
+      ) {
+        parts += `|RCI${op.id}:${op.cx},${op.cz},${op.yawStep},${op.widthCells},${op.depthCells}`;
+      }
     }
   }
   return parts || "clean";
@@ -1689,6 +1707,137 @@ export function buildKolmogorovWorld(
     for (const st of planned.streets) {
       appendStreetPad(lotPads, st);
     }
+  }
+
+  // User-zoned SimCity RCI Districts (`t === "rci_zone"`): flat C12 cyclotomic street + lot grading
+  const rciZoneOps = ops.filter(
+    (o): o is Extract<MapOp, { t: "rci_zone" }> => o.t === "rci_zone",
+  );
+  const rciZoneInputs: RciZoneOpInput[] = [];
+  for (const rz of rciZoneOps) {
+    const basis = getC12CyclotomicBasis(rz.yawStep);
+    const hwCore = rz.widthCells * RCI_CELL_METRES * 0.5;
+    const hdCore = rz.depthCells * RCI_CELL_METRES * 0.5;
+
+    // Sample terrain + nearby road elevation so streets tie smoothly into local topography
+    const sCenter = evaluateWildLandFast(bank, mode, rz.cx, rz.cz);
+    const sA = evaluateWildLandFast(
+      bank,
+      mode,
+      rz.cx + basis.ux * hwCore * 0.5,
+      rz.cz + basis.uz * hwCore * 0.5,
+    );
+    const sB = evaluateWildLandFast(
+      bank,
+      mode,
+      rz.cx - basis.ux * hwCore * 0.5,
+      rz.cz - basis.uz * hwCore * 0.5,
+    );
+    const sC = evaluateWildLandFast(
+      bank,
+      mode,
+      rz.cx + basis.vx * hdCore * 0.5,
+      rz.cz + basis.vz * hdCore * 0.5,
+    );
+    const sD = evaluateWildLandFast(
+      bank,
+      mode,
+      rz.cx - basis.vx * hdCore * 0.5,
+      rz.cz - basis.vz * hdCore * 0.5,
+    );
+    let rawY = (sCenter * 2 + sA + sB + sC + sD) / 6;
+
+    if (roadIndex) {
+      const nearRoad = roadIndex.nearest(rz.cx, rz.cz, _roadHitScratch);
+      if (nearRoad && nearRoad.rawDist <= Math.hypot(hwCore, hdCore) + nearRoad.halfWidth + 10) {
+        rawY = nearRoad.y;
+      }
+    }
+
+    // Quantize pad elevation to exact 0.25m C12 vertical steps above water level
+    let groundY = Math.max(2.0, Math.round(rawY * 4) * 0.25);
+
+    // Phase-lock elevation with adjacent same-yaw RCI districts so shared streets stay dead-level!
+    for (let prevIdx = rciZoneInputs.length - 1; prevIdx >= 0; prevIdx--) {
+      const prev = rciZoneInputs[prevIdx]!;
+      if (prev.yawStep !== basis.yawStep) continue;
+      const prevHw = prev.widthCells * RCI_CELL_METRES * 0.5;
+      const prevHd = prev.depthCells * RCI_CELL_METRES * 0.5;
+      const dx = rz.cx - prev.cx;
+      const dz = rz.cz - prev.cz;
+      const du = Math.abs(dx * basis.ux + dz * basis.uz);
+      const dv = Math.abs(dx * basis.vx + dz * basis.vz);
+      if (
+        du <= hwCore + prevHw + 6.5 &&
+        dv <= hdCore + prevHd + 6.5 &&
+        Math.abs(prev.groundY - groundY) <= 5.5
+      ) {
+        groundY = prev.groundY;
+        break;
+      }
+    }
+
+    const hw = hwCore + 1.25;
+    const hd = hdCore + 1.25;
+    const reach = Math.hypot(hw, hd) + 30;
+    lotPads.push({
+      cx: rz.cx,
+      cz: rz.cz,
+      ux: basis.ux,
+      uz: basis.uz,
+      vx: basis.vx,
+      vz: basis.vz,
+      hw,
+      hd,
+      groundY,
+      reach,
+      reach2: reach * reach,
+    });
+
+    rciZoneInputs.push({
+      id: rz.id,
+      archetype: rz.archetype,
+      style: rz.style,
+      cx: rz.cx,
+      cz: rz.cz,
+      yawStep: basis.yawStep,
+      widthCells: rz.widthCells,
+      depthCells: rz.depthCells,
+      groundY,
+    });
+  }
+
+  // SimCity bulldozer rule: clear pre-existing procedural `@khr3/c12` auto-settlement pieces inside newly zoned RCI OBBs
+  if (rciZoneInputs.length > 0 && c12Pieces.length > 0) {
+    const zoneObbs = rciZoneInputs.map((rz) => {
+      const basis = getC12CyclotomicBasis(rz.yawStep);
+      return {
+        cx: rz.cx,
+        cz: rz.cz,
+        ux: basis.ux,
+        uz: basis.uz,
+        vx: basis.vx,
+        vz: basis.vz,
+        hw: rz.widthCells * RCI_CELL_METRES * 0.5 + 3.2,
+        hd: rz.depthCells * RCI_CELL_METRES * 0.5 + 3.2,
+      };
+    });
+    c12Pieces = c12Pieces.filter((pc) => {
+      const fl = poseToFloat(pc.pose);
+      const px = fl.position[0];
+      const pz = fl.position[2];
+      for (let i = 0; i < zoneObbs.length; i++) {
+        const obb = zoneObbs[i]!;
+        const dx = px - obb.cx;
+        const dz = pz - obb.cz;
+        const du = Math.abs(dx * obb.ux + dz * obb.uz);
+        const dv = Math.abs(dx * obb.vx + dz * obb.vz);
+        if (du <= obb.hw && dv <= obb.hd) {
+          return false;
+        }
+      }
+      return true;
+    });
   }
 
   const sculptOps = ops.filter((o): o is Extract<MapOp, { t: "sculpt" }> => o.t === "sculpt");
@@ -2281,6 +2430,29 @@ export function buildKolmogorovWorld(
           })
         : [];
 
+  let rciNetwork: PlannedRciNetwork =
+    options?.onlyChunks || rciZoneInputs.length === 0
+      ? { instances: [], colliders: [], lotOverlays: [] }
+      : planRciZoneNetwork(seedInt, rciZoneInputs, craterOps);
+
+  if (mode === "highway" && rciNetwork.instances.length > 0) {
+    const minX = -2 * CHUNK_SIZE + 2;
+    const maxX = 2 * CHUNK_SIZE - 2;
+    const minZ = (activeChunkZ - 1) * CHUNK_SIZE + 2;
+    const maxZ = (activeChunkZ + 4) * CHUNK_SIZE - 2;
+    rciNetwork = {
+      instances: rciNetwork.instances.filter(
+        (i) => i.x >= minX && i.x <= maxX && i.z >= minZ && i.z <= maxZ,
+      ),
+      colliders: rciNetwork.colliders.filter(
+        (c) => c.x >= minX && c.x <= maxX && c.z >= minZ && c.z <= maxZ,
+      ),
+      lotOverlays: rciNetwork.lotOverlays.filter(
+        (o) => o.x >= minX && o.x <= maxX && o.z >= minZ && o.z <= maxZ,
+      ),
+    };
+  }
+
   return {
     chunks,
     worldSpanX,
@@ -2304,6 +2476,7 @@ export function buildKolmogorovWorld(
     zones,
     c12Pieces: visibleC12Pieces,
     c12Batches: instanceBatches(visibleC12Pieces),
+    rciNetwork,
     trees: [],
     boulders: [],
     sampleSeabedOrGround: (x, z) => evaluateSurfaceInto(x, z, _surfScratch).h,

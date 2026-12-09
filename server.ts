@@ -211,12 +211,35 @@ async function startServer() {
   });
 
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
+    const publicPath = path.join(__dirname, "public");
+    app.use(express.static(publicPath));
+
+    const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        publicDir: false,
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          watch: {
+            ignored: ["**/public/**", "**/dist/**", "**/.playwright-cli/**"],
+          },
+        },
+        appType: "spa",
+      }),
+    );
+
+    vitePromise.catch((err) => {
+      console.error("[khr3-world] Vite middleware init error:", err);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.join(__dirname, "dist");
     app.use(express.static(distPath));

@@ -1,8 +1,21 @@
 import type { PieceKind, PiecePoseJSON, SettlementTier } from "@khr3/c12";
 
+export type { PiecePoseJSON };
 export type MapTopology = "island" | "highway" | "racetrack" | "c12" | "planet";
 export type ZoneCode = "C12" | "KHR3-C12" | "KHR3" | "SHAFT" | "BUNKER";
 export type ValheimBrushMode = "raise" | "lower" | "flatten" | "smooth";
+export type RciArchetype = "residential" | "commercial" | "industrial";
+export type RciStyleFilter =
+  | "auto"
+  | "house"
+  | "apartment"
+  | "bodega"
+  | "deli"
+  | "hotel"
+  | "jewelry"
+  | "computer"
+  | "factory"
+  | "power_plant";
 
 export type MapOp =
   | { id: string; t: "sculpt"; x: number; z: number; r: number; d: number }
@@ -34,6 +47,17 @@ export type MapOp =
       w?: number;
       dCells?: number;
       storeys?: number;
+    }
+  | {
+      id: string;
+      t: "rci_zone";
+      archetype: RciArchetype;
+      style: RciStyleFilter;
+      cx: number;
+      cz: number;
+      yawStep: number;
+      widthCells: number;
+      depthCells: number;
     }
   | {
       id: string;

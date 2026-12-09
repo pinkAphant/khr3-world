@@ -20,7 +20,7 @@ const BAYER_4X4 = [
 ] as const;
 
 /**
- * Canonical Kolmo 4x4 Bayer Ordered RGB555 Quantizer (matches `@pinkaphant/kolmo` `textures.ts`).
+ * Canonical 4x4 Bayer Ordered RGB555 Quantizer (32-level 5-bit per channel dither).
  * Eliminates smooth 8-bit gradient mush while keeping crisp 15-bit Dreamcast++ / PS2 dithered texels.
  */
 export function quantizeRgb555BayerBuffer(
@@ -782,15 +782,18 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
     vertexShader: /* glsl */ `
       attribute float aRoad;
       attribute vec4 aBiome;
+      attribute float aScorch;
 
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying float vRoad;
       varying vec4 vBiome;
+      varying float vScorch;
 
       void main() {
         vRoad = aRoad;
         vBiome = aBiome;
+        vScorch = aScorch;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
@@ -818,6 +821,7 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
       varying vec3 vNormal;
       varying float vRoad;
       varying vec4 vBiome;
+      varying float vScorch;
 
       ${GLSL_QUINTIC_NOISE_DERIV}
 
@@ -960,6 +964,16 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
           vec3 vergeGravel = mix(vec3(0.50, 0.47, 0.43), vec3(0.68, 0.56, 0.42), desertCut) * (0.84 + rockLum * 0.32);
           float roadVergeCut = smoothstep(0.64, 0.74, vRoad + (rockTex.a - 0.5) * 0.18);
           col = mix(col, vergeGravel, roadVergeCut * 0.75);
+        }
+
+        // 9. Koota Destructive Crater Ejecta Dust & Charred Basaltic Bowl
+        if (vScorch > 0.02) {
+          float ejectaBand = smoothstep(0.06, 0.34, vScorch) * (1.0 - smoothstep(0.42, 0.72, vScorch));
+          vec3 ejectaCol = mix(vec3(0.46, 0.40, 0.32), vec3(0.58, 0.45, 0.31), desertCut) * (0.85 + rockLum * 0.35);
+          col = mix(col, ejectaCol, ejectaBand * 0.85);
+          float charCut = smoothstep(0.36, 0.76, vScorch + (rockTex.a - 0.5) * 0.18);
+          vec3 basaltChar = mix(vec3(0.09, 0.09, 0.10), vec3(0.20, 0.17, 0.15), clamp(rockLum * 1.3, 0.0, 1.0));
+          col = mix(col, basaltChar, charCut);
         }
 
         // ── Calibrated Kolmo x Facepunch Rust Flat-Lit Polygon Facet Lighting (Zero Smooth Blur!) ──
@@ -1133,11 +1147,18 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         vec3 transmittance = exp(-sigma * d);
 
         vec3 shallowSand = vec3(0.86, 0.79, 0.60);
-        vec3 deepBed = vec3(0.025, 0.10, 0.22);
+        // Bayer-quantized shallow sandbar caustic network (0..6.5m depth)
+        float cA = sin(vWorldPos.x * 0.62 + vWorldPos.z * 0.41 + uTime * 1.45 + r1.x * 2.1);
+        float cB = cos(vWorldPos.x * 0.47 - vWorldPos.z * 0.68 - uTime * 1.22 + r1.y * 1.9);
+        float causticRaw = smoothstep(0.62, 0.88, 1.0 - abs(cA + cB) * 0.5);
+        float causticFade = (1.0 - smoothstep(0.2, 6.8, d)) * (1.0 - smoothstep(420.0, 1100.0, camDist));
+        shallowSand += vec3(0.20, 0.24, 0.22) * causticRaw * causticFade;
+
+        vec3 deepBed = vec3(0.022, 0.095, 0.22);
         vec3 seabedCol = mix(shallowSand, deepBed, smoothstep(0.0, 22.0, d));
 
-        vec3 scatterShallow = vec3(0.05, 0.64, 0.70);
-        vec3 scatterDeep = vec3(0.015, 0.15, 0.36);
+        vec3 scatterShallow = vec3(0.05, 0.65, 0.71);
+        vec3 scatterDeep = vec3(0.015, 0.15, 0.37);
         vec3 inScatter = mix(scatterShallow, scatterDeep, smoothstep(0.0, 28.0, d)) * (1.0 - transmittance);
 
         vec3 refractedBody = seabedCol * transmittance + inScatter;
@@ -1150,17 +1171,20 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         vec3 skyRefl = mix(uFogColor, skyZenith, clamp(R.y * 1.35, 0.0, 1.0));
 
         vec3 H = normalize(uSunDir + V);
-        float spec = pow(max(dot(N, H), 0.0), 220.0) * 2.2 + pow(max(dot(N, H), 0.0), 36.0) * 0.18;
+        float distSpecAtten = 1.0 - smoothstep(2800.0, 14000.0, camDist) * 0.65;
+        float spec = (pow(max(dot(N, H), 0.0), 220.0) * 2.2 + pow(max(dot(N, H), 0.0), 36.0) * 0.18) * distSpecAtten;
 
         vec3 col = mix(refractedBody, skyRefl, clamp(fresnel * 0.78, 0.0, 0.84)) + vec3(1.0, 0.97, 0.88) * spec;
 
-        // Crisp Dreamcast++ / Wind-Waker style stepped shoreline surf rings (zero blurry cloud stripes across open sea!)
-        float surfWave = 0.5 + 0.5 * sin(d * 4.8 - uTime * 2.8 + r1.x * 1.8);
-        float shoreProx = 1.0 - smoothstep(0.0, 2.4, d);
-        float surfScore = shoreProx * (surfWave * 0.65 + (1.0 - clamp(d / 2.4, 0.0, 1.0)) * 0.55);
+        // Shore-parallel bathymetry-refracted multi-band surf (celerity slows as sqrt(g*d) -> compressed parallel breakers!)
+        float shoalPhase = sqrt(max(d, 0.02)) * 9.4 - uTime * 2.95 + r1.x * 1.35;
+        float surfTrain = 0.5 + 0.5 * sin(shoalPhase);
+        float shoreProx = 1.0 - smoothstep(0.0, 3.6, d);
+        float swashLip = 1.0 - smoothstep(0.0, 0.42, d);
+        float surfScore = shoreProx * (surfTrain * 0.68 + (1.0 - clamp(d / 3.6, 0.0, 1.0)) * 0.48) + swashLip * 0.45;
         float shoreFoam = smoothstep(0.56, 0.62, surfScore);
-        float whitecapGlint = smoothstep(0.76, 0.72, vJacobian) * smoothstep(0.62, 0.68, r1.x * 0.5 + 0.5) * (1.0 - smoothstep(1800.0, 4200.0, camDist));
-        float foam = clamp(max(shoreFoam * 0.92, whitecapGlint * 0.55), 0.0, 1.0);
+        float whitecapGlint = smoothstep(0.76, 0.72, vJacobian) * smoothstep(0.62, 0.68, r1.x * 0.5 + 0.5) * (1.0 - smoothstep(1400.0, 3400.0, camDist));
+        float foam = clamp(max(shoreFoam * 0.94, whitecapGlint * 0.55), 0.0, 1.0);
 
         col = mix(col, vec3(0.97, 0.99, 1.0), foam);
 
@@ -1168,6 +1192,101 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         alpha *= smoothstep(0.0, 0.16, d + 0.04);
 
         col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Flowing Flat-Lit RGB555 Alpine River Ribbon Shader (`createRiverWaterMaterial`).
+ * Consumes `buildRiverRibbonGeometry` attributes (`aFlowGrade`, `aRiverDepth`, `uv.x` bank-to-bank, `uv.y` downstream m).
+ */
+export function createRiverWaterMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: SUN_DIRECTION.clone() },
+      uSkyColor: { value: new THREE.Color("#c2def6") },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aFlowGrade;
+      attribute float aRiverDepth;
+      uniform float uTime;
+
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFlowGrade;
+      varying float vRiverDepth;
+
+      void main() {
+        vUv = uv;
+        vFlowGrade = aFlowGrade;
+        vRiverDepth = aRiverDepth;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        float bankCalm = sin(clamp(uv.x, 0.0, 1.0) * 3.14159265);
+        float rapidAmp = (0.04 + clamp(aFlowGrade * 2.2, 0.0, 0.18)) * bankCalm;
+        wp.y += sin(uv.y * 0.45 - uTime * 5.2 + uv.x * 4.0) * rapidAmp;
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSkyColor;
+
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFlowGrade;
+      varying float vRiverDepth;
+
+      ${GLSL_QUINTIC_NOISE_DERIV}
+
+      void main() {
+        float bankDist = min(vUv.x, 1.0 - vUv.x) * 2.0;
+        float d = max(vRiverDepth * (0.22 + 0.78 * bankDist), 0.05);
+
+        vec3 N = kolmoGeometricFaceNormal(vWorldPos, vec3(0.0, 1.0, 0.0));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+
+        float flowSpeed = 2.4 + clamp(vFlowGrade * 16.0, 0.0, 4.8);
+        vec2 flowUv = vec2(vUv.x * 3.6, vUv.y * 0.16 - uTime * flowSpeed * 0.28);
+        vec3 nFlow = noised2(flowUv * 2.2);
+        vec3 nFine = noised2(flowUv * 5.4 + vec2(3.7, -1.9));
+
+        vec3 sigma = vec3(0.38, 0.095, 0.048);
+        vec3 trans = exp(-sigma * d);
+        vec3 gravelBed = vec3(0.46, 0.44, 0.39);
+        vec3 glacialTeal = mix(vec3(0.06, 0.56, 0.64), vec3(0.02, 0.24, 0.38), smoothstep(0.3, 2.8, d));
+        vec3 bodyCol = gravelBed * trans + glacialTeal * (1.0 - trans);
+
+        float cosTheta = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = 0.03 + 0.97 * pow(1.0 - cosTheta, 5.0);
+        vec3 skyRefl = mix(uSkyColor, vec3(0.18, 0.46, 0.84), 0.55);
+
+        vec3 H = normalize(uSunDir + V);
+        float spec = pow(max(dot(N, H), 0.0), 160.0) * 1.85;
+
+        vec3 col = mix(bodyCol, skyRefl, clamp(fresnel * 0.72, 0.0, 0.82)) + vec3(1.0, 0.97, 0.88) * spec;
+
+        // Stepped whitewater rapids over steep river drops + bank swash foam
+        float rapidMask = clamp(vFlowGrade * 5.8, 0.0, 1.0);
+        float streak = nFlow.x * 0.55 + nFine.x * 0.45 + 0.5;
+        float rapidFoam = smoothstep(0.56, 0.64, streak * (0.42 + rapidMask * 0.78));
+        float bankFoam = (1.0 - smoothstep(0.0, 0.16, bankDist)) * smoothstep(0.42, 0.52, nFine.x * 0.5 + 0.55);
+        float foam = clamp(max(rapidFoam * (0.28 + rapidMask * 0.72), bankFoam * 0.82), 0.0, 1.0);
+
+        col = mix(col, vec3(0.96, 0.99, 1.0), foam);
+        col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
+
+        float alpha = clamp(0.64 + (1.0 - trans.g) * 0.28 + foam * 0.35, 0.55, 0.97) * smoothstep(0.0, 0.06, bankDist);
         gl_FragColor = vec4(col, alpha);
       }
     `,

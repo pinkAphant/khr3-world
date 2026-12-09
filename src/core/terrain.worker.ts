@@ -30,15 +30,31 @@ workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
   });
 
   const transferList: Transferable[] = [];
-  for (const c of built.chunks) {
+  const transferableChunks: TerrainChunkBuilt[] = built.chunks.map((c) => {
+    const heights = c.heights.slice();
+    const rapierHeights = c.rapierHeights.slice();
+    const normals = c.normals.slice();
+    const roadMask = c.roadMask.slice();
+    const biomeData = c.biomeData.slice();
+    const scorch = c.scorch.slice();
     transferList.push(
-      c.heights.buffer,
-      c.rapierHeights.buffer,
-      c.normals.buffer,
-      c.roadMask.buffer,
-      c.biomeData.buffer,
+      heights.buffer,
+      rapierHeights.buffer,
+      normals.buffer,
+      roadMask.buffer,
+      biomeData.buffer,
+      scorch.buffer,
     );
-  }
+    return {
+      ...c,
+      heights,
+      rapierHeights,
+      normals,
+      roadMask,
+      biomeData,
+      scorch,
+    };
+  });
 
   workerScope.postMessage(
     {
@@ -46,7 +62,7 @@ workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
       seed,
       mode,
       ops,
-      chunks: built.chunks,
+      chunks: transferableChunks,
     },
     transferList,
   );

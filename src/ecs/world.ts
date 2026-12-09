@@ -1,13 +1,21 @@
-import { trait, type Entity } from "koota";
-import { kolmoWorld } from "@pinkaphant/kolmo/ecs";
+import { createWorld, trait, type Entity, type World } from "koota";
 import type { KhrAssetBundle } from "@khr3/core";
+import type { PieceKind, SettlementTier } from "@khr3/c12";
 import { create } from "zustand";
 import type { GarageSetupPresetId } from "../core/ecctrlPresets";
 import { randomSeed, sanitizeSeed, type IslandFocusId } from "../core/kolmogorov";
 import type { KolmoSiloClassification, KolmoSiloKind } from "../core/kolmoSilos";
-import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import type { StagedWorldGlb } from "../core/siloLoader";
+import type {
+  MapOp,
+  MapTopology,
+  RciArchetype,
+  RciStyleFilter,
+  ValheimBrushMode,
+  ZoneCode,
+} from "../types/protocol";
 
-/* ── Unified Koota ECS World (Kolmo Vehicles/Actors/Assemblies + Net Peers) ─ */
+/* ── Standalone @khr3/world Koota ECS World (Zero Circular Engine Imports) ─── */
 export const PeerTag = trait();
 export const PeerMeta = trait({ id: "", color: "#ff8a3d" });
 export const PeerPose = trait({
@@ -21,7 +29,35 @@ export const PeerPose = trait({
   try: 0,
 });
 
-export const ecsWorld = kolmoWorld;
+/** Koota ECS trait recording destructive world crater / blast impulses */
+export const WorldImpulseTrait = trait({
+  id: "",
+  x: 0,
+  y: 0,
+  z: 0,
+  radius: 18,
+  depth: 6.5,
+  createdAt: 0,
+});
+
+/** Koota ECS trait tracking detached `@khr3/c12` dynamic structural debris fragments */
+export const DebrisFragmentTrait = trait({
+  id: "",
+  kind: "Wall" as string,
+  x: 0,
+  y: 0,
+  z: 0,
+  yawRad: 0,
+  vx: 0,
+  vy: 0,
+  vz: 0,
+  wx: 0,
+  wy: 0,
+  wz: 0,
+  spawnedAt: 0,
+});
+
+export const ecsWorld = createWorld();
 
 const PEER_COLORS = [
   "#f59e0b",
@@ -84,11 +120,19 @@ export function clearAllPeers() {
   for (const entity of toDestroy) entity.destroy();
 }
 
+export function clearAllDebris(targetWorld: World = ecsWorld) {
+  const toDestroy: Entity[] = [];
+  targetWorld.query(DebrisFragmentTrait).forEach((entity) => {
+    toDestroy.push(entity);
+  });
+  for (const entity of toDestroy) entity.destroy();
+}
+
 export function makeOpId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/* ── Imperative Zero-Re-Render Vehicle, Combat & Replay Telemetry Sinks ─── */
+/* ── Imperative Zero-Re-Render Vehicle & Reticle Telemetry Sinks ─── */
 export const vehicleTelemetrySink: {
   speedEl: HTMLSpanElement | null;
   gearEl: HTMLSpanElement | null;
@@ -96,14 +140,9 @@ export const vehicleTelemetrySink: {
   slipEl: HTMLSpanElement | null;
   surfaceEl: HTMLSpanElement | null;
   promptEl: HTMLSpanElement | null;
-  replayTimeEl: HTMLSpanElement | null;
   toggleDoors: (() => void) | null;
   toggleHood: (() => void) | null;
-  triggerHandheldAction: (() => void) | null;
   boardOrExitNearest: (() => void) | null;
-  toggleReplayRecord: (() => void) | null;
-  toggleReplayPlay: (() => void) | null;
-  exportReplayGlb: (() => void) | null;
 } = {
   speedEl: null,
   gearEl: null,
@@ -111,20 +150,29 @@ export const vehicleTelemetrySink: {
   slipEl: null,
   surfaceEl: null,
   promptEl: null,
-  replayTimeEl: null,
   toggleDoors: null,
   toggleHood: null,
-  triggerHandheldAction: null,
   boardOrExitNearest: null,
-  toggleReplayRecord: null,
-  toggleReplayPlay: null,
-  exportReplayGlb: null,
 };
 
-/* ── Zustand Store (Editor + Persistent Kolmo Multi-Silo Sandbox State) ─── */
-export type EditorTool = "view" | "raise" | "lower" | "road" | "zone" | "play";
-export type DriveMode = "foot" | "car" | "boat" | "flight";
-export type ReplayRunState = "idle" | "recording" | "playing";
+export const reticleReadoutSink: {
+  coordsEl: HTMLSpanElement | null;
+  statusEl: HTMLSpanElement | null;
+  triggerCenterAction: (() => void) | null;
+  commitSplineSpur: (() => void) | null;
+  clearSplineSpur: (() => void) | null;
+} = {
+  coordsEl: null,
+  statusEl: null,
+  triggerCenterAction: null,
+  commitSplineSpur: null,
+  clearSplineSpur: null,
+};
+
+/* ── Zustand Store (Four-Pillar World Builder + Traversal Test Rigs) ─── */
+export type EditorTool = "view" | "sculpt" | "road" | "c12" | "zone" | "crater" | "play";
+export type DriveMode = "foot" | "car" | "boat";
+export type C12AuthorMode = "tier" | "piece" | "zone";
 
 export interface CustomSiloEntry {
   readonly id: string;
@@ -132,6 +180,13 @@ export interface CustomSiloEntry {
   readonly bundle: KhrAssetBundle;
   readonly classification: KolmoSiloClassification;
   readonly spawnOffset: [number, number, number];
+}
+
+function detectCoarsePointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768;
 }
 
 function readInitialToolFromUrl(): EditorTool {
@@ -143,45 +198,26 @@ function readInitialToolFromUrl(): EditorTool {
   return "view";
 }
 
-function readInitialSiloFromUrl(): {
+function readInitialRigFromUrl(): {
   activeSilo: KolmoSiloKind;
   pilotedCraftId: string;
   driveMode: DriveMode;
-  equippedHandheldId: string;
 } {
   if (typeof window !== "undefined") {
     const params = new URLSearchParams(window.location.search);
-    const qSilo = params.get("silo")?.toLowerCase();
-    if (qSilo === "hangar" || qSilo === "flight") {
-      return {
-        activeSilo: "hangar",
-        pilotedCraftId: "hangar_vtol",
-        driveMode: "flight",
-        equippedHandheldId: "armory_carbine",
-      };
-    }
-    if (qSilo === "marina" || qSilo === "boat") {
+    const qRig = (params.get("rig") ?? params.get("silo"))?.toLowerCase();
+    if (qRig === "marina" || qRig === "boat") {
       return {
         activeSilo: "marina",
         pilotedCraftId: "marina_boat",
         driveMode: "boat",
-        equippedHandheldId: "armory_carbine",
       };
     }
-    if (qSilo === "armory") {
+    if (qRig === "foot" || qRig === "walk") {
       return {
-        activeSilo: "armory",
+        activeSilo: "c12",
         pilotedCraftId: "foot",
         driveMode: "foot",
-        equippedHandheldId: "armory_carbine",
-      };
-    }
-    if (qSilo === "melee") {
-      return {
-        activeSilo: "melee",
-        pilotedCraftId: "foot",
-        driveMode: "foot",
-        equippedHandheldId: "melee_blade",
       };
     }
   }
@@ -189,38 +225,42 @@ function readInitialSiloFromUrl(): {
     activeSilo: "garage",
     pilotedCraftId: "garage_car",
     driveMode: "car",
-    equippedHandheldId: "armory_carbine",
   };
 }
 
 const INITIAL_TOOL = readInitialToolFromUrl();
-const INITIAL_SILO = readInitialSiloFromUrl();
+const INITIAL_RIG = readInitialRigFromUrl();
 
-interface EditorState {
+export interface EditorState {
   seed: string;
   mode: MapTopology;
   tool: EditorTool;
   driveMode: DriveMode;
   activeSilo: KolmoSiloKind;
-  /** `"foot"` when walking on `<Ecctrl>`, or craft entity ID (`"garage_car"`, `"hangar_vtol"`, `"marina_boat"`, or custom `.glb` id) */
   pilotedCraftId: string;
-  /** `"armory_carbine"` | `"melee_blade"` | custom handheld `.glb` id */
-  equippedHandheldId: string;
   garageSetupId: GarageSetupPresetId;
-  /** `"gt380"` for `@khr3/core` KHR-GT380 coupe, or a `@pinkaphant/kolmo/cars` recipe slug */
+  /** `"gt380"` for `@khr3/core` KHR-GT380 coupe, or `/assets/glb/veh_*.glb` filename */
   garageChassisId: string;
   customSilos: CustomSiloEntry[];
+  stagedGlb: StagedWorldGlb | null;
   lastImportNote: string;
   siloWarpNonce: number;
-  replayState: ReplayRunState;
-  replayHasFrames: boolean;
 
   islandFocus: IslandFocusId;
   focusNonce: number;
+  sculptMode: ValheimBrushMode;
   brushRadius: number;
   brushStrength: number;
+  c12BuildMode: C12AuthorMode;
+  c12Tier: SettlementTier;
+  c12PieceKind: PieceKind;
   zonePreset: ZoneCode;
+  rciArchetype: RciArchetype;
+  rciStyle: RciStyleFilter;
+  rciSnapRoadYaw: boolean;
   c12Yaw: number; // 0..11 (30 deg SO(3) steps)
+  spurPointCount: number;
+  reticleAimEnabled: boolean;
   ops: MapOp[];
   seenOpIds: Record<string, true>;
   activeChunkZ: number;
@@ -236,22 +276,30 @@ interface EditorState {
   setWsConnected: (connected: boolean) => void;
   toggleHudCollapsed: () => void;
   setTool: (tool: EditorTool) => void;
+  setSculptMode: (mode: ValheimBrushMode) => void;
+  setC12BuildMode: (mode: C12AuthorMode) => void;
+  setC12Tier: (tier: SettlementTier) => void;
+  setC12PieceKind: (kind: PieceKind) => void;
+  setSpurPointCount: (n: number) => void;
+  setReticleAimEnabled: (enabled: boolean) => void;
   setDriveMode: (dm: DriveMode) => void;
   cycleDriveMode: () => void;
   activateSiloStation: (silo: KolmoSiloKind) => void;
   setPilotedCraft: (craftId: string, driveMode: DriveMode, silo?: KolmoSiloKind) => void;
-  setEquippedHandheld: (handheldId: string, silo?: "armory" | "melee") => void;
   setGarageSetupId: (setupId: GarageSetupPresetId) => void;
   setGarageChassisId: (chassisId: string) => void;
+  setStagedGlb: (staged: StagedWorldGlb | null) => void;
   registerCustomSiloBundle: (
     bundle: KhrAssetBundle,
     classification: KolmoSiloClassification,
     spawnOffset: [number, number, number],
   ) => CustomSiloEntry;
   setLastImportNote: (note: string) => void;
-  setReplayStatus: (state: ReplayRunState, hasFrames: boolean) => void;
   setIslandFocus: (focus: IslandFocusId) => void;
   setZonePreset: (z: ZoneCode) => void;
+  setRciArchetype: (archetype: RciArchetype) => void;
+  setRciStyle: (style: RciStyleFilter) => void;
+  setRciSnapRoadYaw: (snap: boolean) => void;
   stepC12Yaw: (delta: number) => void;
   stepBrushRadius: (delta: number) => void;
   setSeed: (raw: string, broadcast?: boolean) => void;
@@ -273,24 +321,31 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   seed: "K7M9P2QR",
   mode: "island",
   tool: INITIAL_TOOL,
-  driveMode: INITIAL_SILO.driveMode,
-  activeSilo: INITIAL_SILO.activeSilo,
-  pilotedCraftId: INITIAL_SILO.pilotedCraftId,
-  equippedHandheldId: INITIAL_SILO.equippedHandheldId,
+  driveMode: INITIAL_RIG.driveMode,
+  activeSilo: INITIAL_RIG.activeSilo,
+  pilotedCraftId: INITIAL_RIG.pilotedCraftId,
   garageSetupId: "gt380_screamer",
   garageChassisId: "gt380",
   customSilos: [],
+  stagedGlb: null,
   lastImportNote: "",
-  siloWarpNonce: INITIAL_SILO.pilotedCraftId === "foot" ? 1 : 0,
-  replayState: "idle",
-  replayHasFrames: false,
+  siloWarpNonce: INITIAL_RIG.pilotedCraftId === "foot" ? 1 : 0,
 
   islandFocus: "overview",
   focusNonce: 0,
-  brushRadius: 48,
+  sculptMode: "raise",
+  brushRadius: 36,
   brushStrength: 8.5,
-  zonePreset: "C12",
+  c12BuildMode: "tier",
+  c12Tier: "village",
+  c12PieceKind: "FoundationSquare",
+  zonePreset: "BUNKER",
+  rciArchetype: "residential",
+  rciStyle: "auto",
+  rciSnapRoadYaw: true,
   c12Yaw: 0,
+  spurPointCount: 0,
+  reticleAimEnabled: detectCoarsePointer(),
   ops: [],
   seenOpIds: {},
   activeChunkZ: 0,
@@ -306,36 +361,47 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setWsConnected: (wsConnected) => set({ wsConnected }),
   toggleHudCollapsed: () => set((s) => ({ hudCollapsed: !s.hudCollapsed })),
   setTool: (tool) => set({ tool }),
+  setSculptMode: (sculptMode) => set({ sculptMode, tool: "sculpt" }),
+  setC12BuildMode: (c12BuildMode) => set({ c12BuildMode, tool: "c12" }),
+  setC12Tier: (c12Tier) => set({ c12Tier }),
+  setC12PieceKind: (c12PieceKind) => set({ c12PieceKind }),
+  setSpurPointCount: (spurPointCount) => set({ spurPointCount }),
+  setReticleAimEnabled: (reticleAimEnabled) => set({ reticleAimEnabled }),
+  setStagedGlb: (stagedGlb) => set({ stagedGlb }),
+
   setDriveMode: (driveMode) =>
     set((s) => {
       if (driveMode === "foot") {
         return {
+          tool: "play",
           driveMode: "foot",
           pilotedCraftId: "foot",
-          activeSilo: s.equippedHandheldId.startsWith("melee") ? "melee" : "armory",
+          activeSilo: "c12",
+          siloWarpNonce: s.siloWarpNonce + 1,
         };
       }
-      if (driveMode === "flight") {
-        return { driveMode: "flight", pilotedCraftId: "hangar_vtol", activeSilo: "hangar" };
+      if (driveMode === "boat" && topologySupportsMarina(s.mode)) {
+        return {
+          tool: "play",
+          driveMode: "boat",
+          pilotedCraftId: "marina_boat",
+          activeSilo: "marina",
+          siloWarpNonce: s.siloWarpNonce + 1,
+        };
       }
-      if (driveMode === "boat") {
-        return { driveMode: "boat", pilotedCraftId: "marina_boat", activeSilo: "marina" };
-      }
-      return { driveMode: "car", pilotedCraftId: "garage_car", activeSilo: "garage" };
+      return {
+        tool: "play",
+        driveMode: "car",
+        pilotedCraftId: "garage_car",
+        activeSilo: "garage",
+        siloWarpNonce: s.siloWarpNonce + 1,
+      };
     }),
 
   cycleDriveMode: () =>
     set((s) => {
       const hasWater = topologySupportsMarina(s.mode);
       if (s.driveMode === "car") {
-        return {
-          driveMode: "flight",
-          pilotedCraftId: "hangar_vtol",
-          activeSilo: "hangar",
-          siloWarpNonce: s.siloWarpNonce + 1,
-        };
-      }
-      if (s.driveMode === "flight") {
         if (hasWater) {
           return {
             driveMode: "boat",
@@ -347,8 +413,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         return {
           driveMode: "foot",
           pilotedCraftId: "foot",
-          activeSilo: "armory",
-          equippedHandheldId: "armory_carbine",
+          activeSilo: "c12",
           siloWarpNonce: s.siloWarpNonce + 1,
         };
       }
@@ -356,8 +421,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         return {
           driveMode: "foot",
           pilotedCraftId: "foot",
-          activeSilo: "armory",
-          equippedHandheldId: "armory_carbine",
+          activeSilo: "c12",
           siloWarpNonce: s.siloWarpNonce + 1,
         };
       }
@@ -380,25 +444,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           siloWarpNonce: s.siloWarpNonce + 1,
         };
       }
-      if (silo === "hangar") {
-        return {
-          tool: "play",
-          activeSilo: "hangar",
-          pilotedCraftId: "hangar_vtol",
-          driveMode: "flight",
-          siloWarpNonce: s.siloWarpNonce + 1,
-        };
-      }
-      if (silo === "marina") {
-        if (!topologySupportsMarina(s.mode)) {
-          return {
-            tool: "play",
-            activeSilo: "garage",
-            pilotedCraftId: "garage_car",
-            driveMode: "car",
-            siloWarpNonce: s.siloWarpNonce + 1,
-          };
-        }
+      if (silo === "marina" && topologySupportsMarina(s.mode)) {
         return {
           tool: "play",
           activeSilo: "marina",
@@ -407,27 +453,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           siloWarpNonce: s.siloWarpNonce + 1,
         };
       }
-      if (silo === "armory") {
-        return {
-          tool: "play",
-          activeSilo: "armory",
-          pilotedCraftId: "foot",
-          driveMode: "foot",
-          equippedHandheldId: "armory_carbine",
-          siloWarpNonce: s.siloWarpNonce + 1,
-        };
-      }
-      if (silo === "melee") {
-        return {
-          tool: "play",
-          activeSilo: "melee",
-          pilotedCraftId: "foot",
-          driveMode: "foot",
-          equippedHandheldId: "melee_blade",
-          siloWarpNonce: s.siloWarpNonce + 1,
-        };
-      }
-      // "c12" proving-ground inspection on foot
       return {
         tool: "play",
         activeSilo: "c12",
@@ -438,30 +463,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
 
   setPilotedCraft: (pilotedCraftId, driveMode, silo) =>
-    set((s) => ({
+    set({
       pilotedCraftId,
       driveMode,
       activeSilo:
-        silo ??
-        (driveMode === "car"
-          ? "garage"
-          : driveMode === "flight"
-            ? "hangar"
-            : driveMode === "boat"
-              ? "marina"
-              : s.equippedHandheldId.startsWith("melee")
-                ? "melee"
-                : "armory"),
-    })),
-
-  setEquippedHandheld: (equippedHandheldId, silo) =>
-    set((s) => ({
-      equippedHandheldId,
-      activeSilo:
-        s.pilotedCraftId === "foot"
-          ? (silo ?? (equippedHandheldId.startsWith("melee") ? "melee" : "armory"))
-          : s.activeSilo,
-    })),
+        silo ?? (driveMode === "car" ? "garage" : driveMode === "boat" ? "marina" : "c12"),
+    }),
 
   setGarageSetupId: (garageSetupId) => set({ garageSetupId }),
   setGarageChassisId: (garageChassisId) => set({ garageChassisId }),
@@ -477,28 +484,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     };
     set((s) => {
       const nextCustom = [...s.customSilos, entry];
-      const note = `Mounted ${classification.label} -> ${classification.silo.toUpperCase()}`;
-      if (classification.handheld) {
+      const note = `Mounted ${classification.label}`;
+      if (classification.boardable && classification.silo !== "hangar") {
+        const dm: DriveMode = classification.silo === "marina" ? "boat" : "car";
         return {
           tool: "play",
           customSilos: nextCustom,
-          lastImportNote: note,
-          pilotedCraftId: "foot",
-          driveMode: "foot",
-          equippedHandheldId: id,
-          activeSilo: classification.silo,
-        };
-      }
-      if (classification.boardable) {
-        const dm: DriveMode =
-          classification.silo === "hangar"
-            ? "flight"
-            : classification.silo === "marina"
-              ? "boat"
-              : "car";
-        return {
-          tool: "play",
-          customSilos: nextCustom,
+          stagedGlb: null,
           lastImportNote: note,
           pilotedCraftId: id,
           driveMode: dm,
@@ -508,7 +500,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return {
         tool: "play",
         customSilos: nextCustom,
+        stagedGlb: null,
         lastImportNote: note,
+        pilotedCraftId: "foot",
+        driveMode: "foot",
         activeSilo: "c12",
       };
     });
@@ -516,7 +511,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setLastImportNote: (lastImportNote) => set({ lastImportNote }),
-  setReplayStatus: (replayState, replayHasFrames) => set({ replayState, replayHasFrames }),
 
   setIslandFocus: (islandFocus) =>
     set((s) => ({
@@ -525,12 +519,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       tool: s.tool === "play" ? "view" : s.tool,
     })),
   setZonePreset: (zonePreset) => set({ zonePreset }),
+  setRciArchetype: (rciArchetype) =>
+    set({ rciArchetype, rciStyle: "auto", tool: "zone" }),
+  setRciStyle: (rciStyle) => set({ rciStyle, tool: "zone" }),
+  setRciSnapRoadYaw: (rciSnapRoadYaw) => set({ rciSnapRoadYaw }),
   stepC12Yaw: (delta) => set((s) => ({ c12Yaw: (((s.c12Yaw + delta) % 12) + 12) % 12 })),
   stepBrushRadius: (delta) =>
-    set((s) => ({ brushRadius: Math.max(12, Math.min(240, s.brushRadius + delta)) })),
+    set((s) => ({ brushRadius: Math.max(8, Math.min(240, s.brushRadius + delta)) })),
 
   setSeed: (raw, broadcast = true) => {
     const clean = sanitizeSeed(raw);
+    clearAllDebris();
     const resetOp: MapOp = {
       id: makeOpId(),
       t: "reset",
@@ -542,6 +541,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ops: [],
       seenOpIds: { [resetOp.id]: true },
       activeChunkZ: 0,
+      spurPointCount: 0,
       colliderVersion: s.colliderVersion + 1,
     }));
     if (broadcast && clean.length === 8) get().netSendOp?.(resetOp);
@@ -553,6 +553,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setMode: (mode, broadcast = true) => {
     const cleanSeed = sanitizeSeed(get().seed) || "K7M9P2QR";
+    clearAllDebris();
     const resetOp: MapOp = {
       id: makeOpId(),
       t: "reset",
@@ -564,13 +565,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return {
         seed: cleanSeed,
         mode,
-        tool: (mode === "highway" || mode === "planet") && s.tool === "road" ? "view" : s.tool,
+        tool: mode === "planet" && s.tool !== "view" && s.tool !== "play" ? "view" : s.tool,
         driveMode: dropBoat ? "car" : s.driveMode,
         pilotedCraftId: dropBoat ? "garage_car" : s.pilotedCraftId,
         activeSilo: dropBoat ? "garage" : s.activeSilo,
         ops: [],
         seenOpIds: { [resetOp.id]: true },
         activeChunkZ: 0,
+        spurPointCount: 0,
         colliderVersion: s.colliderVersion + 1,
       };
     });
@@ -584,12 +586,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (get().seenOpIds[op.id]) return;
 
     if (op.t === "reset") {
+      clearAllDebris();
       set((s) => ({
         seed: sanitizeSeed(op.seed) || s.seed,
         mode: op.mode,
         ops: [],
         seenOpIds: { [op.id]: true },
         activeChunkZ: 0,
+        spurPointCount: 0,
         colliderVersion: s.colliderVersion + 1,
       }));
       if (!fromNetwork) get().netSendOp?.(op);
@@ -597,6 +601,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     if (op.t === "undo") {
+      clearAllDebris();
       set((s) => ({
         ops: s.ops.filter((item) => item.id !== op.targetOpId),
         seenOpIds: { ...s.seenOpIds, [op.id]: true },
@@ -618,10 +623,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       } else {
         nextOps.push(op);
       }
+      const needsColliderBump =
+        op.t === "zone" ||
+        op.t === "rci_zone" ||
+        op.t === "c12_tier" ||
+        op.t === "c12_piece" ||
+        op.t === "spline_spur" ||
+        op.t === "valheim_stroke" ||
+        op.t === "crater";
       return {
         ops: nextOps,
         seenOpIds: { ...s.seenOpIds, [op.id]: true },
-        colliderVersion: op.t === "zone" ? s.colliderVersion + 1 : s.colliderVersion,
+        colliderVersion: needsColliderBump ? s.colliderVersion + 1 : s.colliderVersion,
       };
     });
 
@@ -636,6 +649,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   applySnapshot: (seed, mode, ops) => {
+    clearAllDebris();
     const seen: Record<string, true> = {};
     for (const op of ops) seen[op.id] = true;
     set((s) => ({
@@ -651,3 +665,46 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   bumpCollider: () => set((s) => ({ colliderVersion: s.colliderVersion + 1 })),
   triggerGlbExport: () => set((s) => ({ exportGlbNonce: s.exportGlbNonce + 1 })),
 }));
+
+/**
+ * External & internal Koota ECS world-destruction entry point (`applyWorldImpulse`).
+ * Spawns a `WorldImpulseTrait` entity in Koota AND commits a deterministic `crater` `MapOp`
+ * so terrain heightfields, scorch weights, Rapier colliders, and severed `@khr3/c12` pieces update together.
+ */
+export function applyWorldImpulse(
+  spec: {
+    x: number;
+    y?: number;
+    z: number;
+    radius: number;
+    depth?: number;
+  },
+  targetWorld: World = ecsWorld,
+  commitMapOp = true,
+): Entity {
+  const r = Math.max(4, Math.min(180, spec.radius));
+  const depth = spec.depth ?? Number(Math.max(1.8, r * 0.34).toFixed(2));
+  const id = makeOpId();
+  const ent = targetWorld.spawn(
+    WorldImpulseTrait({
+      id,
+      x: Number(spec.x.toFixed(2)),
+      y: Number((spec.y ?? 0).toFixed(2)),
+      z: Number(spec.z.toFixed(2)),
+      radius: Number(r.toFixed(2)),
+      depth: Number(depth.toFixed(2)),
+      createdAt: Date.now(),
+    }),
+  );
+  if (commitMapOp) {
+    useEditorStore.getState().pushOp({
+      id,
+      t: "crater",
+      x: Number(spec.x.toFixed(2)),
+      z: Number(spec.z.toFixed(2)),
+      r: Number(r.toFixed(2)),
+      depth: Number(depth.toFixed(2)),
+    });
+  }
+  return ent;
+}

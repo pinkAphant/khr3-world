@@ -64,7 +64,7 @@ function buildEquilateralPrism(height: number, yBottom: number): THREE.BufferGeo
   return toMergeablePart(geo);
 }
 
-function createC12PieceGeometry(kind: PieceKind): THREE.BufferGeometry {
+export function createC12PieceGeometry(kind: PieceKind): THREE.BufferGeometry {
   switch (kind) {
     case "FoundationSquare": {
       // Deep-anchored concrete plinth (-0.65m .. +0.20m) + beveled architectural water-table cap
@@ -110,7 +110,7 @@ function createC12PieceGeometry(kind: PieceKind): THREE.BufferGeometry {
       shape.lineTo(w, 0);
       shape.lineTo(w, sh);
       shape.lineTo(-w, sh);
-      shape.closePath();
+      closePathIfNeeded(shape);
 
       const wall = new THREE.ExtrudeGeometry(shape, { depth: 0.22, bevelEnabled: false });
       wall.translate(0, 0, -0.11);
@@ -190,7 +190,11 @@ function createC12PieceGeometry(kind: PieceKind): THREE.BufferGeometry {
   }
 }
 
-const C12_PIECE_STYLE: Record<
+function closePathIfNeeded(shape: THREE.Shape) {
+  shape.closePath();
+}
+
+export const C12_PIECE_STYLE: Record<
   PieceKind,
   { color: string; roughness: number; metalness: number; tex: "facade" | "paver" | "none"; tintable: boolean }
 > = {
