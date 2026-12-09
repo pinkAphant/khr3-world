@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import { PIECE_KINDS, type PieceKind, type SettlementTier } from "@khr3/c12";
 import type { SiSourceUnit } from "@khr3/core/gate";
+import { CITY_PRESET_LABELS, CITY_PRESET_ORDER } from "../core/cityGenerator";
 import {
   GARAGE_SETUP_ORDER,
   GARAGE_SETUP_PRESETS,
@@ -23,6 +24,7 @@ import {
   type EditorTool,
 } from "../ecs/world";
 import type {
+  CityPresetId,
   MapTopology,
   RciArchetype,
   RciStyleFilter,
@@ -120,6 +122,7 @@ const VALHEIM_BRUSH_ITEMS: Array<{ id: ValheimBrushMode; label: string }> = [
 ];
 
 const C12_MODE_ITEMS: Array<{ id: C12AuthorMode; label: string }> = [
+  { id: "city", label: "City Gen" },
   { id: "tier", label: "Settlement Tier" },
   { id: "piece", label: "Socket Piece" },
   { id: "zone", label: "Facility" },
@@ -293,6 +296,7 @@ export function ControlDock() {
   const sculptMode = useEditorStore((s) => s.sculptMode);
   const brushRadius = useEditorStore((s) => s.brushRadius);
   const c12BuildMode = useEditorStore((s) => s.c12BuildMode);
+  const cityPreset = useEditorStore((s) => s.cityPreset);
   const c12Tier = useEditorStore((s) => s.c12Tier);
   const c12PieceKind = useEditorStore((s) => s.c12PieceKind);
   const zonePreset = useEditorStore((s) => s.zonePreset);
@@ -313,6 +317,7 @@ export function ControlDock() {
   const setTool = useEditorStore((s) => s.setTool);
   const setSculptMode = useEditorStore((s) => s.setSculptMode);
   const setC12BuildMode = useEditorStore((s) => s.setC12BuildMode);
+  const setCityPreset = useEditorStore((s) => s.setCityPreset);
   const setC12Tier = useEditorStore((s) => s.setC12Tier);
   const setC12PieceKind = useEditorStore((s) => s.setC12PieceKind);
   const setReticleAimEnabled = useEditorStore((s) => s.setReticleAimEnabled);
@@ -383,13 +388,23 @@ export function ControlDock() {
           break;
         case "KeyQ":
           if (st.tool === "c12" || st.tool === "zone") {
-            if (st.tool === "zone" && st.rciSnapRoadYaw) setRciSnapRoadYaw(false);
+            if (
+              (st.tool === "zone" || (st.tool === "c12" && st.c12BuildMode === "city")) &&
+              st.rciSnapRoadYaw
+            ) {
+              setRciSnapRoadYaw(false);
+            }
             stepC12Yaw(-1);
           }
           break;
         case "KeyE":
           if (st.tool === "c12" || st.tool === "zone") {
-            if (st.tool === "zone" && st.rciSnapRoadYaw) setRciSnapRoadYaw(false);
+            if (
+              (st.tool === "zone" || (st.tool === "c12" && st.c12BuildMode === "city")) &&
+              st.rciSnapRoadYaw
+            ) {
+              setRciSnapRoadYaw(false);
+            }
             stepC12Yaw(1);
           }
           break;
@@ -633,6 +648,34 @@ export function ControlDock() {
                     {m.label}
                   </button>
                 ))}
+                {c12BuildMode === "city" && (
+                  <>
+                    <select
+                      aria-label="Split-Grammar city generator preset"
+                      value={cityPreset}
+                      onChange={(e) => setCityPreset(e.target.value as CityPresetId)}
+                      className="min-h-[44px] px-2 bg-[#12171f] text-sky-300 border border-[#28313d] rounded-none"
+                    >
+                      {CITY_PRESET_ORDER.map((p) => (
+                        <option key={p} value={p}>
+                          {CITY_PRESET_LABELS[p]}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      aria-pressed={rciSnapRoadYaw}
+                      onClick={() => setRciSnapRoadYaw(!rciSnapRoadYaw)}
+                      className={`min-h-[44px] px-2.5 border rounded-none whitespace-nowrap ${
+                        rciSnapRoadYaw
+                          ? "bg-[#1e293b] text-sky-300 border-sky-400/70"
+                          : "bg-[#11161d] text-slate-400 border-[#232a34]"
+                      }`}
+                    >
+                      Road Snap
+                    </button>
+                  </>
+                )}
                 {c12BuildMode === "tier" && (
                   <select
                     aria-label="C12 settlement tier"
@@ -663,7 +706,12 @@ export function ControlDock() {
                 )}
                 <button
                   type="button"
-                  onClick={() => stepC12Yaw(1)}
+                  onClick={() => {
+                    if (c12BuildMode === "city" && rciSnapRoadYaw) {
+                      setRciSnapRoadYaw(false);
+                    }
+                    stepC12Yaw(1);
+                  }}
                   className="min-h-[44px] min-w-[64px] px-2.5 bg-[#141922] text-sky-300 border border-[#28313d] rounded-none whitespace-nowrap"
                 >
                   Yaw {c12Yaw * 30}°
@@ -1074,6 +1122,39 @@ export function ControlDock() {
                 </button>
               ))}
 
+              {c12BuildMode === "city" && (
+                <>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {CITY_PRESET_ORDER.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setCityPreset(p)}
+                        className={`px-2 py-0.5 border rounded-none whitespace-nowrap shrink-0 ${
+                          cityPreset === p
+                            ? "bg-[#1e293b] text-sky-300 border-sky-400/70"
+                            : "bg-[#11161d] text-slate-400 border-[#232a34] hover:text-slate-200"
+                        }`}
+                      >
+                        {CITY_PRESET_LABELS[p]}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={rciSnapRoadYaw}
+                    onClick={() => setRciSnapRoadYaw(!rciSnapRoadYaw)}
+                    className={`px-2 py-0.5 border rounded-none whitespace-nowrap shrink-0 ${
+                      rciSnapRoadYaw
+                        ? "bg-[#1e293b] text-sky-300 border-sky-400/70"
+                        : "bg-[#11161d] text-slate-400 border-[#232a34] hover:text-slate-200"
+                    }`}
+                  >
+                    Road Snap
+                  </button>
+                </>
+              )}
+
               {c12BuildMode === "tier" && (
                 <select
                   aria-label="C12 settlement tier"
@@ -1125,7 +1206,12 @@ export function ControlDock() {
 
               <button
                 type="button"
-                onClick={() => stepC12Yaw(1)}
+                onClick={() => {
+                  if (c12BuildMode === "city" && rciSnapRoadYaw) {
+                    setRciSnapRoadYaw(false);
+                  }
+                  stepC12Yaw(1);
+                }}
                 className="px-2 py-0.5 bg-[#141922] text-sky-300 border border-[#28313d] hover:text-white rounded-none whitespace-nowrap shrink-0"
               >
                 Yaw {c12Yaw * 30}° [Q/E]
@@ -1419,7 +1505,7 @@ export function ControlDock() {
             maxLength={8}
             spellCheck={false}
             onChange={(e) => setSeed(e.target.value, true)}
-            className="w-[68px] px-1 py-0.5 bg-[#12171f] text-amber-300 border border-[#28313d] focus:outline-none focus:border-amber-400 text-xs font-mono tracking-wider rounded-none"
+            className="w-[78px] px-1 py-0.5 bg-[#12171f] text-amber-300 border border-[#28313d] focus:outline-none focus:border-amber-400 text-xs font-mono tracking-wider rounded-none"
           />
           <button
             type="button"

@@ -22,12 +22,20 @@ import {
   type PlacedPiece,
   type RoadLike,
 } from "@khr3/c12";
-import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import type { CityPresetId, MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import {
+  generateProceduralCity,
+  type GeneratedCityResult,
+} from "./cityGenerator";
 import {
   getC12CyclotomicBasis,
   planRciZoneNetwork,
   RCI_CELL_METRES,
+  snapRoadTangentToC12Yaw,
   type PlannedRciNetwork,
+  type RciColliderBox,
+  type RciGlbPlacement,
+  type RciLotOverlayDecal,
   type RciZoneOpInput,
 } from "./rciZoning";
 import {
@@ -743,8 +751,9 @@ function evaluateIslandGeologyFast(
 }
 
 /**
- * Fast macro-scale Mojave / Colorado Plateau desert & mountain range horizon evaluator (`±24 km`)
- * surrounding Forever Road (`highway`) so `NOFOG` views have continuous mesa & cordillera skylines.
+ * Fast macro-scale Mojave / Great Basin / Colorado Plateau horizon evaluator (`±240 km`)
+ * surrounding Forever Road (`highway`) so `NOFOG` views from ground level up to `90 km` orbital zoom
+ * reveal endless desert basins, sandstone mesas, and snow-crested cordillera chains with zero border cutoffs.
  */
 function evaluateForeverMacroHorizonFast(bank: SeedBank, x: number, z: number): number {
   const { sCont, sRidge, sDetail } = bank;
@@ -758,17 +767,37 @@ function evaluateForeverMacroHorizonFast(bank: SeedBank, x: number, z: number): 
 
   const mesaRise = smoothstep(420, 980, absX);
   const rangeRise = smoothstep(1600, 7400, absX);
+  const farContinent = smoothstep(1600, 16500, absX);
+
   const eroded = erodedAlpineMassif(sRidge, x + 180, z - 90, 620, 4);
   const rawBench = eroded * 4.2;
   const benchIdx = Math.floor(rawBench);
   const benchFrac = rawBench - benchIdx;
   const terraced = (benchIdx + smoothstep(0.18, 0.78, benchFrac)) / 4.2;
 
+  // Basin-and-Range province modulation across ±240 km so distant terrain alternates broad desert valleys and mountain chains
+  const province = 0.5 + 0.5 * fbmC2(sCont + 313, x * 0.000065, z * 0.000065, 3, 0.48);
+  const rangeBelt = smoothstep(0.32, 0.78, province);
+  const macroBasinSwell =
+    farContinent * (fbmC2(sCont + 977, x * 0.000024, z * 0.000024, 2, 0.5) * 38.0 + 24.0);
+
   const cordillera = erodedAlpineMassif(sRidge + 733, x * 0.45 - 600, z * 0.45 + 340, 1450, 4);
-  const highPeaks = fastPow135(cordillera) * 680.0;
+  const ultraRange =
+    farContinent > 0
+      ? erodedAlpineMassif(sRidge + 1907, x * 0.14 + 2400, z * 0.14 - 1800, 2600, 3)
+      : 0;
+  const nearPeaks = fastPow135(cordillera) * 680.0;
+  const continentalPeaks =
+    (nearPeaks * (0.35 + 0.85 * rangeBelt) + fastPow135(ultraRange) * 740.0 * rangeBelt);
+  const blendedPeaks = nearPeaks + (continentalPeaks - nearPeaks) * farContinent;
   const talus = fbmC2(sDetail, x * 0.0025, z * 0.0025, 2) * 8.5;
 
-  return basin + mesaRise * (terraced * 138.0 + talus) + rangeRise * highPeaks;
+  return (
+    basin +
+    macroBasinSwell +
+    mesaRise * (terraced * (138.0 - 46.0 * farContinent * (1.0 - rangeBelt)) + talus) +
+    rangeRise * blendedPeaks
+  );
 }
 
 /**
@@ -1462,6 +1491,16 @@ function buildChunkLocalOpsKey(
       ) {
         parts += `|RCI${op.id}:${op.cx},${op.cz},${op.yawStep},${op.widthCells},${op.depthCells}`;
       }
+    } else if (op.t === "city_fn") {
+      const reach = 220;
+      if (
+        op.cx + reach >= minX &&
+        op.cx - reach <= maxX &&
+        op.cz + reach >= minZ &&
+        op.cz - reach <= maxZ
+      ) {
+        parts += `|CF${op.id}:${op.preset},${op.cx},${op.cz},${op.yawStep}`;
+      }
     }
   }
   return parts || "clean";
@@ -1625,23 +1664,146 @@ export function buildKolmogorovWorld(
   const roadIndex =
     indexedRoads.length > 0 ? buildMultiRoadSpatialIndex(indexedRoads, verge, 3.5) : null;
 
-  // 2. Plan `@khr3/c12` settlements with multi-road split-clearance filtering!
+  // 2. Plan `@khr3/c12` settlements & CGA Split-Grammar Procedural Cities (`generateProceduralCity`)!
   let c12Pieces: PlacedPiece[] = [];
   const zones: ZonePlacement[] = [];
   const lotPads: LotPadOBB[] = [];
+  const cityInstances: RciGlbPlacement[] = [];
+  const cityColliders: RciColliderBox[] = [];
+  const cityLotOverlays: RciLotOverlayDecal[] = [];
+  const emitCityVisuals = !options?.onlyChunks;
 
-  if (mode === "c12" && primaryRoad) {
-    const mainCity = planSettlement(primaryRoad, "city_small", seedInt, { setback: 2.5 });
-    appendFilteredSettlement(mainCity, roadIndex?.nearest ?? null, lotPads, c12Pieces);
+  const appendGeneratedCity = (city: GeneratedCityResult, includeVisuals: boolean) => {
+    const hw = city.pad.halfU;
+    const hd = city.pad.halfV;
+    const reach = Math.hypot(hw, hd) + city.pad.blendM + 18;
+    lotPads.push({
+      cx: city.pad.cx,
+      cz: city.pad.cz,
+      ux: city.pad.ux,
+      uz: city.pad.uz,
+      vx: city.pad.vx,
+      vz: city.pad.vz,
+      hw,
+      hd,
+      groundY: city.pad.y,
+      reach,
+      reach2: reach * reach,
+    });
 
-    if (secondaryRoad) {
-      const crossTown = planSettlement(secondaryRoad, "town", childSeed(seedInt, "cross"), {
-        setback: 3.0,
+    if (!includeVisuals) return;
+
+    // Filter out any procedural city street/building instance or collider that overlaps primary road asphalt
+    const blockedZones = new Set<string>();
+    for (let i = 0; i < city.network.colliders.length; i++) {
+      const col = city.network.colliders[i]!;
+      if (roadIndex) {
+        const hit = roadIndex.nearest(col.x, col.z, _roadHitScratch);
+        if (hit && hit.rawDist < hit.halfWidth + Math.hypot(col.hx, col.hz) + 1.0) {
+          blockedZones.add(`${Math.round(col.x)}_${Math.round(col.z)}`);
+          continue;
+        }
+      }
+      cityColliders.push(col);
+    }
+
+    for (let i = 0; i < city.network.instances.length; i++) {
+      const inst = city.network.instances[i]!;
+      if (roadIndex) {
+        const hit = roadIndex.nearest(inst.x, inst.z, _roadHitScratch);
+        const minClear =
+          inst.subStyle === "street" || inst.subStyle === "sidewalk" ? 1.8 : 3.2;
+        if (hit && hit.rawDist < hit.halfWidth + minClear) {
+          continue;
+        }
+      }
+      if (blockedZones.size > 0 && blockedZones.has(`${Math.round(inst.x)}_${Math.round(inst.z)}`)) {
+        continue;
+      }
+      cityInstances.push(inst);
+    }
+
+    for (let i = 0; i < city.network.lotOverlays.length; i++) {
+      const ov = city.network.lotOverlays[i]!;
+      if (roadIndex) {
+        const hit = roadIndex.nearest(ov.x, ov.z, _roadHitScratch);
+        if (hit && hit.rawDist < hit.halfWidth + Math.min(ov.widthM, ov.depthM) * 0.45) {
+          continue;
+        }
+      }
+      cityLotOverlays.push(ov);
+    }
+  };
+
+  if (mode === "c12") {
+    // 4-Quadrant Flagship Split-Grammar Metropolis surrounding the (-160, -140) C12 Crossroads!
+    const c12Districts: Array<{
+      id: string;
+      preset: CityPresetId;
+      cx: number;
+      cz: number;
+      yawStep: number;
+      blocksU: number;
+      blocksV: number;
+    }> = [
+      { id: "c12-ne-metro", preset: "metropolis", cx: -102, cz: -84, yawStep: 0, blocksU: 2, blocksV: 2 },
+      { id: "c12-nw-town", preset: "coastal_town", cx: -216, cz: -84, yawStep: 0, blocksU: 2, blocksV: 2 },
+      { id: "c12-se-suburb", preset: "suburb", cx: -102, cz: -180, yawStep: 0, blocksU: 2, blocksV: 1 },
+      { id: "c12-sw-oasis", preset: "highway_oasis", cx: -216, cz: -180, yawStep: 0, blocksU: 2, blocksV: 1 },
+    ];
+    const cityPadRects: Array<{ cx: number; cz: number; hu: number; hv: number }> = [];
+    for (const d of c12Districts) {
+      const builtCity = generateProceduralCity({
+        id: d.id,
+        seedInt: childSeed(seedInt, d.id),
+        preset: d.preset,
+        cx: d.cx,
+        cz: d.cz,
+        yawStep: d.yawStep,
+        groundY: 6.4,
+        blocksU: d.blocksU,
+        blocksV: d.blocksV,
       });
-      appendFilteredSettlement(crossTown, roadIndex?.nearest ?? null, lotPads, c12Pieces);
+      appendGeneratedCity(builtCity, emitCityVisuals);
+      cityPadRects.push({
+        cx: builtCity.pad.cx,
+        cz: builtCity.pad.cz,
+        hu: builtCity.pad.halfU + 2.0,
+        hv: builtCity.pad.halfV + 2.0,
+      });
+    }
+
+    // Compact @khr3/c12 socket-piece outpost along the central crossroads avenue (filtered outside Split-Grammar city pads)
+    const crossroadsAvenue = roadFromPoints(
+      [
+        [-160, 6.4, -162],
+        [-160, 6.4, -138],
+        [-160, 6.4, -114],
+      ],
+      C12_ROAD_HALF_WIDTH,
+      3.0,
+    );
+    const crossroadsOutpost = planSettlement(
+      crossroadsAvenue,
+      "village",
+      childSeed(seedInt, "c12-crossroads-outpost"),
+      { setback: 2.5 },
+    );
+    const rawPieces: PlacedPiece[] = [];
+    appendFilteredSettlement(crossroadsOutpost, roadIndex?.nearest ?? null, lotPads, rawPieces);
+    for (const pc of rawPieces) {
+      const fl = poseToFloat(pc.pose);
+      const px = fl.position[0];
+      const pz = fl.position[2];
+      const overlapsCity = cityPadRects.some(
+        (r) => Math.abs(px - r.cx) <= r.hu && Math.abs(pz - r.cz) <= r.hv,
+      );
+      if (!overlapsCity) {
+        c12Pieces.push(pc);
+      }
     }
   } else if (mode === "island") {
-    // Roadside C12 Coastal Outpost along the Island Ring Road Coastal Bypass Split!
+    // Roadside C12 Coastal Outpost along any Island Ring Road Bypass Split
     for (const branch of roadBranches) {
       if (branch.allowSettlement && branch.road.length >= 220) {
         const outpost = planSettlement(
@@ -1651,6 +1813,84 @@ export function buildKolmogorovWorld(
           { setback: 3.0 },
         );
         appendFilteredSettlement(outpost, roadIndex?.nearest ?? null, lotPads, c12Pieces);
+      }
+    }
+
+    // 3 Scenic Split-Grammar Ring-Road Towns & Highway Oasis anchored along flat Ring Road tangents!
+    if (primaryRoad && primaryRoad.length > 400) {
+      const ringTargets: Array<{
+        id: string;
+        preset: CityPresetId;
+        tx: number;
+        tz: number;
+        blocksU: number;
+        blocksV: number;
+      }> = [
+        { id: "isl-ring-town", preset: "coastal_town", tx: 1555, tz: -230, blocksU: 2, blocksV: 2 },
+        { id: "isl-desert-oasis", preset: "highway_oasis", tx: 1360, tz: 640, blocksU: 2, blocksV: 1 },
+        { id: "isl-south-suburb", preset: "suburb", tx: 260, tz: 1490, blocksU: 2, blocksV: 2 },
+      ];
+      for (const rt of ringTargets) {
+        let bestS = 0;
+        let bestD2 = Infinity;
+        const steps = 160;
+        for (let i = 0; i < steps; i++) {
+          const s = (i / steps) * primaryRoad.length;
+          const p = primaryRoad.at(s).pos;
+          const d2 = (p[0] - rt.tx) * (p[0] - rt.tx) + (p[2] - rt.tz) * (p[2] - rt.tz);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestS = s;
+          }
+        }
+        const smp = primaryRoad.at(bestS);
+        const tLen = Math.hypot(smp.tangent[0], smp.tangent[2]) || 1;
+        const nx = -smp.tangent[2] / tLen;
+        const nz = smp.tangent[0] / tLen;
+        const halfD = rt.blocksV === 1 ? 18 : 39;
+        const halfW = 39;
+        const setback = halfD + 24;
+
+        let chosenCx = 0;
+        let chosenCz = 0;
+        let chosenSide = 0;
+        let bestScore = Infinity;
+
+        for (const side of [1, -1]) {
+          const candX = Math.round((smp.pos[0] + nx * side * setback) / 6) * 6;
+          const candZ = Math.round((smp.pos[2] + nz * side * setback) / 6) * 6;
+          const wildH = evaluateWildLandFast(bank, "island", candX, candZ);
+          if (wildH < 2.2 || wildH > 54.0) continue;
+          const hit = roadIndex?.nearest(candX, candZ, _roadHitScratch);
+          if (hit && hit.rawDist < halfD + hit.halfWidth + 8.0) continue;
+          const dh = Math.abs(wildH - smp.pos[1]);
+          if (dh < bestScore) {
+            bestScore = dh;
+            chosenCx = candX;
+            chosenCz = candZ;
+            chosenSide = side;
+          }
+        }
+
+        if (chosenSide !== 0) {
+          const faceX = -nx * chosenSide;
+          const faceZ = -nz * chosenSide;
+          const yawStep = snapRoadTangentToC12Yaw(faceX, faceZ);
+          const groundY = Math.max(2.5, Math.round(smp.pos[1] * 4) * 0.25);
+          const city = generateProceduralCity({
+            id: rt.id,
+            seedInt: childSeed(seedInt, rt.id),
+            preset: rt.preset,
+            cx: chosenCx,
+            cz: chosenCz,
+            yawStep,
+            groundY,
+            blocksU: rt.blocksU,
+            blocksV: rt.blocksV,
+            withEntrySpurV: true,
+          });
+          appendGeneratedCity(city, emitCityVisuals && halfW > 0);
+        }
       }
     }
   } else if (mode === "highway") {
@@ -1681,6 +1921,138 @@ export function buildKolmogorovWorld(
         visBounds,
       );
     }
+
+    // Endless Forever-Drive Split-Grammar Cities & Gas-Diner-Hotel Oases in EVERY 960m Sector k ∈ (-∞, +∞)!
+    const padZMin = (activeChunkZ - 2) * CHUNK_SIZE - 180;
+    const padZMax = (activeChunkZ + 5) * CHUNK_SIZE + 180;
+    const kStart = Math.floor(padZMin / FOREVER_SECTOR_LEN);
+    const kEnd = Math.floor(padZMax / FOREVER_SECTOR_LEN);
+    const foreverPresets: readonly CityPresetId[] = [
+      "highway_oasis",
+      "coastal_town",
+      "suburb",
+      "metropolis",
+      "industrial_hub",
+    ];
+
+    for (let k = kStart; k <= kEnd; k++) {
+      const sRng = mulberry32(childSeed(seedInt, `forever-city-sec-${k}`));
+      for (let slot = 0; slot < 2; slot++) {
+        const presetIdx =
+          (((k * 2 + slot) % foreverPresets.length) + foreverPresets.length) %
+          foreverPresets.length;
+        const preset = foreverPresets[presetIdx]!;
+        const blocksU = 2;
+        const blocksV = preset === "highway_oasis" ? 1 : 2;
+        const halfW = 39; // (2*12 + 2)*3 * 0.5 = 39m
+        const halfD = blocksV === 1 ? 18 : 39;
+
+        const zOffset =
+          slot === 0
+            ? 168 + sRng() * 66
+            : 558 + sRng() * 144;
+        const cz = Math.round((k * FOREVER_SECTOR_LEN + zOffset) / 6) * 6;
+        const hwyX = evaluateInfiniteHighwayX(seedInt, cz);
+        const hwyY = evaluateInfiniteHighwayY(seedInt, cz);
+        const prefSide = ((k + slot) & 1) === 0 ? 1 : -1;
+
+        let placedCx: number | null = null;
+        let placedSide = prefSide;
+        let placedRoadY = hwyY;
+
+        for (const side of [prefSide, -prefSide]) {
+          if (placedCx !== null) break;
+          for (const extra of [22, 48, 78, 112]) {
+            const candX = Math.round((hwyX + side * (halfD + extra)) / 6) * 6;
+            if (candX - halfW < -604 || candX + halfW > 604) continue;
+            let clear = true;
+            let nearBranchY = hwyY;
+            if (roadIndex) {
+              const centerHit = roadIndex.nearest(candX, cz, _roadHitScratch);
+              if (centerHit) {
+                nearBranchY = centerHit.y;
+              }
+              const probes: Array<[number, number]> = [
+                [candX, cz],
+                [candX - halfW, cz - halfD],
+                [candX + halfW, cz - halfD],
+                [candX - halfW, cz + halfD],
+                [candX + halfW, cz + halfD],
+                [candX, cz - halfD],
+                [candX, cz + halfD],
+              ];
+              for (let p = 0; p < probes.length; p++) {
+                const hit = roadIndex.nearest(probes[p]![0], probes[p]![1], _roadHitScratch);
+                if (hit && hit.rawDist < hit.halfWidth + 8.5) {
+                  clear = false;
+                  break;
+                }
+              }
+            }
+            if (clear) {
+              const padMargin = Math.hypot(halfW, halfD) + 10;
+              for (let lp = 0; lp < lotPads.length; lp++) {
+                const pad = lotPads[lp]!;
+                const padR = Math.hypot(pad.hw, pad.hd);
+                if (Math.hypot(candX - pad.cx, cz - pad.cz) < padMargin + padR) {
+                  clear = false;
+                  break;
+                }
+              }
+            }
+            if (clear) {
+              placedCx = candX;
+              placedSide = side;
+              placedRoadY = nearBranchY;
+              break;
+            }
+          }
+        }
+
+        if (placedCx !== null) {
+          // yawStep 9 (-X) faces highway when placed on +X side; yawStep 3 (+X) faces highway when placed on -X side
+          const yawStep = placedSide > 0 ? 9 : 3;
+          const groundY = Math.max(2.5, Math.round(placedRoadY * 4) * 0.25);
+          const inVis = cz + halfW + 18 >= visMinZ && cz - halfW - 18 <= visMaxZ;
+          const city = generateProceduralCity({
+            id: `forever-city-${k}-${slot}`,
+            seedInt: childSeed(seedInt, `forever-city-gen-${k}-${slot}`),
+            preset,
+            cx: placedCx,
+            cz,
+            yawStep,
+            groundY,
+            blocksU,
+            blocksV,
+            withEntrySpurV: true,
+          });
+          appendGeneratedCity(city, emitCityVisuals && inVis);
+        }
+      }
+    }
+  }
+
+  // User-stamped Cities-as-Functions (`t === "city_fn"` via `generateProceduralCity`)
+  const cityFnOps = ops.filter((o): o is Extract<MapOp, { t: "city_fn" }> => o.t === "city_fn");
+  for (const cf of cityFnOps) {
+    let rawY = evaluateWildLandFast(bank, mode, cf.cx, cf.cz);
+    if (roadIndex) {
+      const nearRoad = roadIndex.nearest(cf.cx, cf.cz, _roadHitScratch);
+      if (nearRoad && nearRoad.rawDist <= 84) {
+        rawY = nearRoad.y;
+      }
+    }
+    const groundY = Math.max(2.0, Math.round(rawY * 4) * 0.25);
+    const userCity = generateProceduralCity({
+      id: cf.id,
+      seedInt: childSeed(seedInt, `user-city-${cf.id}`),
+      preset: cf.preset,
+      cx: cf.cx,
+      cz: cf.cz,
+      yawStep: cf.yawStep,
+      groundY,
+    });
+    appendGeneratedCity(userCity, emitCityVisuals);
   }
 
   // User-stamped `@khr3/c12` Settlement Tiers (`t === "c12_tier"` via `planSettlement`)
@@ -1703,7 +2075,6 @@ export function buildKolmogorovWorld(
       setback: 2.5,
     });
     appendFilteredSettlement(planned, roadIndex?.nearest ?? null, lotPads, c12Pieces);
-    // Include the local avenue's street tiles too
     for (const st of planned.streets) {
       appendStreetPad(lotPads, st);
     }
@@ -1719,7 +2090,6 @@ export function buildKolmogorovWorld(
     const hwCore = rz.widthCells * RCI_CELL_METRES * 0.5;
     const hdCore = rz.depthCells * RCI_CELL_METRES * 0.5;
 
-    // Sample terrain + nearby road elevation so streets tie smoothly into local topography
     const sCenter = evaluateWildLandFast(bank, mode, rz.cx, rz.cz);
     const sA = evaluateWildLandFast(
       bank,
@@ -1754,10 +2124,8 @@ export function buildKolmogorovWorld(
       }
     }
 
-    // Quantize pad elevation to exact 0.25m C12 vertical steps above water level
     let groundY = Math.max(2.0, Math.round(rawY * 4) * 0.25);
 
-    // Phase-lock elevation with adjacent same-yaw RCI districts so shared streets stay dead-level!
     for (let prevIdx = rciZoneInputs.length - 1; prevIdx >= 0; prevIdx--) {
       const prev = rciZoneInputs[prevIdx]!;
       if (prev.yawStep !== basis.yawStep) continue;
@@ -1807,8 +2175,8 @@ export function buildKolmogorovWorld(
     });
   }
 
-  // SimCity bulldozer rule: clear pre-existing procedural `@khr3/c12` auto-settlement pieces inside newly zoned RCI OBBs
-  if (rciZoneInputs.length > 0 && c12Pieces.length > 0) {
+  // SimCity bulldozer rule: clear pre-existing procedural settlements & auto-city parcels inside newly zoned RCI OBBs
+  if (rciZoneInputs.length > 0 && (c12Pieces.length > 0 || cityInstances.length > 0)) {
     const zoneObbs = rciZoneInputs.map((rz) => {
       const basis = getC12CyclotomicBasis(rz.yawStep);
       return {
@@ -1822,22 +2190,34 @@ export function buildKolmogorovWorld(
         hd: rz.depthCells * RCI_CELL_METRES * 0.5 + 3.2,
       };
     });
-    c12Pieces = c12Pieces.filter((pc) => {
-      const fl = poseToFloat(pc.pose);
-      const px = fl.position[0];
-      const pz = fl.position[2];
+    const insideAnyZonedObb = (px: number, pz: number): boolean => {
       for (let i = 0; i < zoneObbs.length; i++) {
         const obb = zoneObbs[i]!;
         const dx = px - obb.cx;
         const dz = pz - obb.cz;
         const du = Math.abs(dx * obb.ux + dz * obb.uz);
         const dv = Math.abs(dx * obb.vx + dz * obb.vz);
-        if (du <= obb.hw && dv <= obb.hd) {
-          return false;
-        }
+        if (du <= obb.hw && dv <= obb.hd) return true;
       }
-      return true;
-    });
+      return false;
+    };
+    if (c12Pieces.length > 0) {
+      c12Pieces = c12Pieces.filter((pc) => {
+        const fl = poseToFloat(pc.pose);
+        return !insideAnyZonedObb(fl.position[0], fl.position[2]);
+      });
+    }
+    if (cityInstances.length > 0) {
+      const keptInst = cityInstances.filter((inst) => !insideAnyZonedObb(inst.x, inst.z));
+      cityInstances.length = 0;
+      cityInstances.push(...keptInst);
+      const keptCol = cityColliders.filter((col) => !insideAnyZonedObb(col.x, col.z));
+      cityColliders.length = 0;
+      cityColliders.push(...keptCol);
+      const keptOv = cityLotOverlays.filter((ov) => !insideAnyZonedObb(ov.x, ov.z));
+      cityLotOverlays.length = 0;
+      cityLotOverlays.push(...keptOv);
+    }
   }
 
   const sculptOps = ops.filter((o): o is Extract<MapOp, { t: "sculpt" }> => o.t === "sculpt");
@@ -2430,10 +2810,44 @@ export function buildKolmogorovWorld(
           })
         : [];
 
-  let rciNetwork: PlannedRciNetwork =
+  const zonedRciNetwork: PlannedRciNetwork =
     options?.onlyChunks || rciZoneInputs.length === 0
       ? { instances: [], colliders: [], lotOverlays: [] }
       : planRciZoneNetwork(seedInt, rciZoneInputs, craterOps);
+
+  // Filter procedural city instances & colliders against destructive Koota crater blasts
+  const insideBlast = (wx: number, wz: number): boolean => {
+    for (let i = 0; i < craterOps.length; i++) {
+      const cr = craterOps[i]!;
+      const dx = wx - cr.x;
+      const dz = wz - cr.z;
+      if (dx * dx + dz * dz <= cr.r * 0.92 * (cr.r * 0.92)) return true;
+    }
+    return false;
+  };
+
+  let rciNetwork: PlannedRciNetwork = options?.onlyChunks
+    ? { instances: [], colliders: [], lotOverlays: [] }
+    : {
+        instances: [
+          ...(craterOps.length > 0
+            ? cityInstances.filter((i) => !insideBlast(i.x, i.z))
+            : cityInstances),
+          ...zonedRciNetwork.instances,
+        ],
+        colliders: [
+          ...(craterOps.length > 0
+            ? cityColliders.filter((c) => !insideBlast(c.x, c.z))
+            : cityColliders),
+          ...zonedRciNetwork.colliders,
+        ],
+        lotOverlays: [
+          ...(craterOps.length > 0
+            ? cityLotOverlays.filter((o) => !insideBlast(o.x, o.z))
+            : cityLotOverlays),
+          ...zonedRciNetwork.lotOverlays,
+        ],
+      };
 
   if (mode === "highway" && rciNetwork.instances.length > 0) {
     const minX = -2 * CHUNK_SIZE + 2;

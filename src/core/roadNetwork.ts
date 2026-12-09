@@ -806,11 +806,23 @@ export function evaluateForeverCorridor(
       medianButteH = m * m * 36.0;
     }
 
-    // Gentle +13.5m C1-smooth sandstone bench supporting the East Scenic Split Branch
-    const dxBench = (x - (centerLineX + 92)) / 54;
-    if (Math.abs(dxBench) < 1.35) {
-      const bx = 1 - smoothstep01(Math.max(0, Math.abs(dxBench) - 0.35));
-      eastBenchBoost = splitEnv * bx * 13.5;
+    // Gentle +13.5m C1-smooth weathered sandstone bench supporting the East Scenic Split Branch
+    const rawAbsBench = Math.abs(x - (centerLineX + 92));
+    if (rawAbsBench < 96) {
+      const bluffWarp =
+        rawAbsBench > 18
+          ? fbm2(seedInt ^ 0x4b1d, x, z, {
+              wavelength: 92,
+              octaves: 2,
+              gain: 0.48,
+              lacunarity: 2,
+            }) * 16.0
+          : 0;
+      const warpedExcess = Math.max(0, rawAbsBench + bluffWarp - 18) / 64;
+      if (warpedExcess < 1) {
+        const bx = 1 - smoothstep01(warpedExcess);
+        eastBenchBoost = splitEnv * bx * 13.5;
+      }
     }
   } else {
     // Odd sector: main winding highway + tangential outpost spur to left or right

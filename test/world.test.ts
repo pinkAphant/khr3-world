@@ -8,6 +8,7 @@ import { assertSceneIdentityWorldScale } from "@khr3/core";
 import { transposeHeightfield } from "@khr3/roads";
 import { latticePose, type PlacedPiece } from "@khr3/c12";
 import {
+  CITY_PRESET_ORDER,
   ISLAND_DIAMETER,
   MATH_CAR_SPECS,
   RCI_CELL_METRES,
@@ -26,6 +27,7 @@ import {
   buildRciZonePreviewLayout,
   buildRiverRibbonGeometry,
   clampOrbitCameraAndTarget,
+  compileSplitGrammarBuilding,
   createFacetedCliffOutcropGeometry,
   createHeightfieldGeometry,
   createMathCarTemplateBundle,
@@ -34,6 +36,7 @@ import {
   evaluateTrochoidalWave,
   evaluateWildLand,
   generateIslandRingNodes2D,
+  generateProceduralCity,
   generateWorldCliffOutcrops,
   getC12CyclotomicBasis,
   getIslandAlpineRiver,
@@ -571,3 +574,215 @@ test("SimCity RCI C12 cyclotomic zoning snaps to 3m/6m lattice, forms flat-grade
     "Koota crater blast overlapping RCI district must destroy affected buildings/props",
   );
 });
+
+function inspectGlbSceneMaxExtentM(glbPath: string): number {
+  const buf = fs.readFileSync(glbPath);
+  assert.equal(buf.readUInt32LE(0), 0x46546c67, `Invalid glTF magic in ${glbPath}`);
+  const jsonLen = buf.readUInt32LE(12);
+  const jsonStr = buf.subarray(20, 20 + jsonLen).toString("utf8");
+  const gltf = JSON.parse(jsonStr) as {
+    nodes?: Array<{
+      mesh?: number;
+      children?: number[];
+      scale?: [number, number, number];
+      matrix?: number[];
+    }>;
+    meshes?: Array<{
+      primitives: Array<{ attributes: { POSITION?: number } }>;
+    }>;
+    accessors?: Array<{ min?: number[]; max?: number[] }>;
+    scenes?: Array<{ nodes?: number[] }>;
+  };
+
+  let maxSpan = 0;
+  const nodes = gltf.nodes ?? [];
+  const meshes = gltf.meshes ?? [];
+  const accessors = gltf.accessors ?? [];
+
+  const visit = (nodeIdx: number, parentScale: [number, number, number]) => {
+    const node = nodes[nodeIdx];
+    if (!node) return;
+    let sx = parentScale[0];
+    let sy = parentScale[1];
+    let sz = parentScale[2];
+    if (node.scale) {
+      sx *= Math.abs(node.scale[0]);
+      sy *= Math.abs(node.scale[1]);
+      sz *= Math.abs(node.scale[2]);
+    } else if (node.matrix && node.matrix.length === 16) {
+      const m = node.matrix;
+      sx *= Math.hypot(m[0]!, m[1]!, m[2]!);
+      sy *= Math.hypot(m[4]!, m[5]!, m[6]!);
+      sz *= Math.hypot(m[8]!, m[9]!, m[10]!);
+    }
+    if (node.mesh !== undefined) {
+      const mesh = meshes[node.mesh];
+      for (const prim of mesh?.primitives ?? []) {
+        const posIdx = prim.attributes.POSITION;
+        const acc = posIdx !== undefined ? accessors[posIdx] : undefined;
+        if (acc?.min && acc?.max && acc.min.length >= 3 && acc.max.length >= 3) {
+          const dx = Math.abs(acc.max[0]! - acc.min[0]!) * sx;
+          const dy = Math.abs(acc.max[1]! - acc.min[1]!) * sy;
+          const dz = Math.abs(acc.max[2]! - acc.min[2]!) * sz;
+          maxSpan = Math.max(maxSpan, dx, dy, dz);
+        }
+      }
+    }
+    for (const child of node.children ?? []) {
+      visit(child, [sx, sy, sz]);
+    }
+  };
+
+  const rootNodes = gltf.scenes?.[0]?.nodes ?? nodes.map((_, idx) => idx);
+  for (const r of rootNodes) {
+    visit(r, [1, 1, 1]);
+  }
+  return maxSpan;
+}
+
+test("Split-Grammar modular buildings, Cities-as-Functions across all 5 presets, threejs-khr-house interior shells, SI GLB bounds, and endless Forever Drive cities", () => {
+  // 1. Direct CGA Split-Grammar vertical Ground -> Middle -> Roof compilation + starter interior shells
+  const tower = compileSplitGrammarBuilding({
+    kind: "curtain_tower",
+    seedInt: 1337,
+    x: 0,
+    y: 10,
+    z: 0,
+    rotY: 0,
+    widthCells: 4,
+    depthCells: 4,
+    storeys: 6,
+    zoneId: "test-tower",
+  });
+  assert.equal(tower.storeys, 6);
+  assert.ok(tower.totalHeightM >= 18, `Expected >=18m 6-storey tower height, got ${tower.totalHeightM}`);
+  const towerYs = new Set(tower.instances.map((i) => Number((i.y - 10).toFixed(2))));
+  assert.ok(towerYs.size >= 6, "Multi-storey tower must place Ground, Middle storeys, and Roof across distinct vertical levels");
+  assert.ok(
+    tower.instances.some((i) => i.asset.startsWith("c12_tower_interior_")),
+    "Curtain-wall skyscraper must include threejs-khr-house compatible interior core/floor shells",
+  );
+
+  const rambler = compileSplitGrammarBuilding({
+    kind: "modular_rambler",
+    seedInt: 2026,
+    x: 0,
+    y: 5,
+    z: 0,
+    rotY: 0,
+    widthCells: 4,
+    depthCells: 4,
+    storeys: 1,
+    zoneId: "test-rambler",
+  });
+  assert.ok(
+    rambler.instances.some(
+      (i) =>
+        i.asset.includes("vestibule") ||
+        i.asset.includes("kitchen_pass") ||
+        i.asset.includes("hallway"),
+    ),
+    "Modular rambler house must seed interior room/vestibule partition shells ready for threejs-khr-house furnishing",
+  );
+
+  // 2. Generate all 5 CityPresetId presets and validate C12 streets + 100% SI metre GLB scene bounds
+  const glbDir = path.resolve(process.cwd(), "public/assets/glb");
+  const allCityAssets = new Set<string>();
+
+  for (const preset of CITY_PRESET_ORDER) {
+    const city = generateProceduralCity({
+      id: `test-city-${preset}`,
+      seedInt: 90901,
+      preset,
+      cx: 120,
+      cz: -80,
+      yawStep: 2, // 60-degree cyclotomic alignment
+      groundY: 14.5,
+      withEntrySpurV: true,
+    });
+
+    assert.ok(city.buildingCount >= 2, `Preset "${preset}" must compile >= 2 buildings, got ${city.buildingCount}`);
+    assert.ok(city.streetTileCount >= 6, `Preset "${preset}" must lay click-clack 6m C12 R_* streets, got ${city.streetTileCount}`);
+    assert.ok(city.sidewalkTileCount >= 8, `Preset "${preset}" must lay 3m C12 S_* sidewalks, got ${city.sidewalkTileCount}`);
+    assert.ok(city.network.colliders.length >= 2, `Preset "${preset}" must emit fixed Rapier building colliders`);
+
+    if (preset === "metropolis") {
+      assert.ok(
+        city.maxSkylineHeightM >= 18,
+        `Metropolis skyline must reach >= 18m multi-storey height, got ${city.maxSkylineHeightM}`,
+      );
+    }
+
+    for (const inst of city.network.instances) {
+      allCityAssets.add(inst.asset);
+    }
+  }
+
+  assert.ok(allCityAssets.has("R_Straight_6x6.glb"));
+  assert.ok(allCityAssets.has("S_Straight_3x6.glb"));
+  assert.ok(allCityAssets.has("L_LightPole_12gon.glb"));
+
+  for (const assetName of allCityAssets) {
+    const fullPath = path.join(glbDir, assetName);
+    assert.ok(fs.existsSync(fullPath), `City Generator referenced missing GLB: ${fullPath}`);
+    const maxExtentM = inspectGlbSceneMaxExtentM(fullPath);
+    assert.ok(
+      maxExtentM >= 0.08 && maxExtentM <= 64.0,
+      `City Generator GLB "${assetName}" failed SI metre scene bounds check: maxExtent=${maxExtentM}m`,
+    );
+  }
+
+  // 3. Verify auto-spawned Split-Grammar cities across C12, Island 4.5km, and Forever Road (both +Z and -Z sectors!)
+  const c12World = buildKolmogorovWorld("K7M9P2QR", "c12", [], 0);
+  assert.ok(
+    c12World.rciNetwork.instances.length > 250,
+    `C12 topology must spawn 4-quadrant Split-Grammar Metropolis (>250 GLB instances), got ${c12World.rciNetwork.instances.length}`,
+  );
+
+  const islandWorld = buildKolmogorovWorld("K7M9P2QR", "island", [], 0);
+  assert.ok(
+    islandWorld.rciNetwork.instances.length > 200,
+    `Island 4.5km topology must spawn Ring-Road Split-Grammar towns & desert oasis (>200 GLB instances), got ${islandWorld.rciNetwork.instances.length}`,
+  );
+
+  for (const sectorChunkZ of [0, 42, -35]) {
+    const foreverSectorWorld = buildKolmogorovWorld("K7M9P2QR", "highway", [], sectorChunkZ);
+    assert.ok(
+      foreverSectorWorld.rciNetwork.instances.length > 80,
+      `Forever Road at activeChunkZ=${sectorChunkZ} must procedurally spawn endless roadside cities/oases (>80 GLB instances), got ${foreverSectorWorld.rciNetwork.instances.length}`,
+    );
+    const continentalH = foreverSectorWorld.evaluateMacroHorizonHeight(180000, sectorChunkZ * 320 + 95000);
+    assert.ok(
+      Number.isFinite(continentalH) && continentalH > 40,
+      `Forever Road ±240 km continental Basin-and-Range horizon must stay elevated & non-empty at 180 km, got ${continentalH}`,
+    );
+  }
+
+  // 4. Verify user `city_fn` MapOp stamps a city and grades a dead-flat terrain terrace
+  const stampedWorld = buildKolmogorovWorld(
+    "K7M9P2QR",
+    "island",
+    [
+      {
+        id: "op-city-stamp-1",
+        t: "city_fn",
+        preset: "highway_oasis",
+        cx: 480,
+        cz: 420,
+        yawStep: 0,
+      },
+    ],
+    0,
+  );
+  assert.ok(
+    stampedWorld.rciNetwork.instances.length > islandWorld.rciNetwork.instances.length,
+    "Stamping a user city_fn op must add new Split-Grammar city instances to the world",
+  );
+  const padCenterY = stampedWorld.sampleSeabedOrGround(480, 420);
+  const padOffsetY = stampedWorld.sampleSeabedOrGround(480 + 18, 420 - 10);
+  assert.ok(
+    Math.abs(padCenterY - padOffsetY) < 0.08,
+    `User city_fn stamp must grade a dead-flat C12 terrace (<0.08m delta), got center=${padCenterY} vs offset=${padOffsetY}`,
+  );
+});
+

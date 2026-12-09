@@ -40,9 +40,15 @@ import {
   type IslandRiverSpline,
 } from "../core/geologySplines";
 import {
+  CITY_PRESET_LABELS,
+  getCityPresetGridDimensions,
+} from "../core/cityGenerator";
+import {
   buildKolmogorovWorld,
   buildRoadRibbonGeometry,
   CHUNK_SIZE,
+  evaluateInfiniteHighwayX,
+  evaluateInfiniteHighwayY,
   evaluateWildLand,
   ingestWorkerStreamedChunk,
   sanitizeSeed,
@@ -80,6 +86,8 @@ import {
 import { KhrHeightfield } from "./KhrHeightfield";
 import { RciZoneDragPreview, RciZoneRenderer } from "./RciZoneRenderer";
 import {
+  getC12CyclotomicBasis,
+  RCI_CELL_METRES,
   snapRciZoneBoxToC12,
   snapRoadTangentToC12Yaw,
   type SnappedRciZoneBox,
@@ -210,10 +218,10 @@ function TerrainChunkMesh({
 }
 
 /**
- * Camera-Concentrated Grid-Snapped Concentric Radial Ocean Mesh:
+ * Camera-Concentrated Grid-Snapped Concentric Radial Ocean Clipmap (`260 km` radius):
  * Places ~3 m inner wave facets right under the camera/shoreline and expands smoothly
- * out to a ±28,000 m NOFOG horizon, snapping XZ in 24 m steps so wave facets never shimmer
- * and recomputing `aSeabedY` only when crossing a 24 m cell boundary.
+ * out to a ±260,000 m NOFOG horizon, snapping XZ in quantized steps so wave facets never shimmer
+ * and tracking orbital zoom/pan up to ±140 km so zero circular ocean disc border is ever visible.
  */
 function CameraConcentratedOcean({
   seed,
@@ -234,9 +242,9 @@ function CameraConcentratedOcean({
   const seedInt = useMemo(() => seedFrom(sanitizeSeed(seed) || "K7M9P2QR"), [seed]);
 
   const { geometry, localXZ } = useMemo(() => {
-    const rings = 76;
-    const sectors = 108;
-    const maxRadius = 28000;
+    const rings = 128;
+    const sectors = 120;
+    const maxRadius = 420000;
     const vertCount = 1 + rings * sectors;
     const positions = new Float32Array(vertCount * 3);
     const seabed = new Float32Array(vertCount);
@@ -252,8 +260,8 @@ function CameraConcentratedOcean({
     let ptr = 1;
     for (let r = 1; r <= rings; r++) {
       const u = r / rings;
-      // ~3.2m inner ring spacing near camera, smoothly accelerating to 28km horizon
-      const rad = 3.2 * r + maxRadius * Math.pow(u, 3.65);
+      // ~3.2m inner ring spacing near camera, smoothly accelerating to 420km planetary horizon
+      const rad = 3.2 * r + maxRadius * Math.pow(u, 3.85);
       for (let s = 0; s < sectors; s++) {
         const theta = (s / sectors) * Math.PI * 2;
         const lx = Math.cos(theta) * rad;
@@ -302,7 +310,7 @@ function CameraConcentratedOcean({
     g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     g.setAttribute("aSeabedY", new THREE.BufferAttribute(seabed, 1));
     g.setIndex(new THREE.BufferAttribute(indices, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), maxRadius * 1.15);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), maxRadius * 1.25);
     return { geometry: g, localXZ: lxz };
   }, []);
 
@@ -327,13 +335,13 @@ function CameraConcentratedOcean({
 
   // Populate initial seabed synchronously on mount / seed change so frame 0 has accurate surf bands
   useEffect(() => {
-    const startX = mode === "c12" ? -160 : 0;
-    const startZ = mode === "c12" ? -160 : 0;
+    const startX = mode === "c12" ? -144 : 0;
+    const startZ = mode === "c12" ? -144 : 0;
     refreshSeabedAt(startX, startZ);
     lastCellRef.current = {
       ix: Math.round(startX / 24),
       iz: Math.round(startZ / 24),
-      key: `${seedInt}:${mode}`,
+      key: `${seedInt}:${mode}:24`,
     };
     if (meshRef.current) {
       meshRef.current.position.set(startX, WATER_LEVEL, startZ);
@@ -343,20 +351,22 @@ function CameraConcentratedOcean({
   useFrame((state) => {
     material.uniforms.uTime.value = state.clock.elapsedTime;
     const cam = state.camera;
-    // Clamp ocean center within ±9,000 m of world origin so shoreline always stays inside high-density inner rings
-    const clampedX = Math.max(-9000, Math.min(9000, cam.position.x * 0.55));
-    const clampedZ = Math.max(-9000, Math.min(9000, cam.position.z * 0.55));
-    const ix = Math.round(clampedX / 24);
-    const iz = Math.round(clampedZ / 24);
-    const key = `${seedInt}:${mode}`;
+    const distOrigin = Math.hypot(cam.position.x, cam.position.z);
+    const trackFactor = distOrigin < 12000 ? 0.38 : 0.75;
+    const stepM = distOrigin < 12000 ? 24 : 48;
+    const clampedX = Math.max(-140000, Math.min(140000, cam.position.x * trackFactor));
+    const clampedZ = Math.max(-140000, Math.min(140000, cam.position.z * trackFactor));
+    const ix = Math.round(clampedX / stepM);
+    const iz = Math.round(clampedZ / stepM);
+    const key = `${seedInt}:${mode}:${stepM}`;
     if (
       ix !== lastCellRef.current.ix ||
       iz !== lastCellRef.current.iz ||
       key !== lastCellRef.current.key
     ) {
       lastCellRef.current = { ix, iz, key };
-      const snapX = ix * 24;
-      const snapZ = iz * 24;
+      const snapX = ix * stepM;
+      const snapZ = iz * stepM;
       if (meshRef.current) {
         meshRef.current.position.set(snapX, WATER_LEVEL, snapZ);
       }
@@ -482,9 +492,10 @@ function CliffOutcropBatch({ cliffs }: { cliffs: readonly CliffOutcropInstance[]
 }
 
 /**
- * Forever Road ±24 km Flat-Lit Macro Desert/Mesa/Cordillera Horizon Skirt (`NOFOG`):
- * Surrounds the active 4x5 high-res `<KhrHeightfield>` corridor so the Forever Road never floats
- * as a tiny rectangle in empty space, while depressing gently beneath the active corridor to prevent Z-fighting.
+ * Forever Road ±240 km (`480 km × 480 km`) Camera-Tracking Continental Clipmap (`NOFOG`):
+ * Concentrates inner vertices right around the active 4x5 `<KhrHeightfield>` corridor (~22 m spacing)
+ * and stretches seamlessly to ±240,000 m Basin-and-Range mountain ranges in every direction so zooming
+ * out to `maxDistance = 90,000 m` never reveals a rectangular "small play area" edge.
  */
 function ForeverHorizonSkirt({
   seed,
@@ -499,9 +510,21 @@ function ForeverHorizonSkirt({
   evaluateMacroHorizonHeight: (x: number, z: number) => number;
   material: THREE.ShaderMaterial;
 }) {
+  const [camSectorX, setCamSectorX] = useState(0);
+  const camSectorXRef = useRef(0);
+
+  useFrame((state) => {
+    const sx = Math.round(state.camera.position.x / 4096);
+    if (sx !== camSectorXRef.current) {
+      camSectorXRef.current = sx;
+      setCamSectorX(sx);
+    }
+  });
+
   const geo = useMemo(() => {
-    const segs = 120;
-    const halfSpan = 24000;
+    const segs = 160;
+    const halfSpan = 420000;
+    const centerX = camSectorX * 4096;
     const centerZ = (activeChunkZ + 1.5) * CHUNK_SIZE;
 
     const minActX = -2 * CHUNK_SIZE;
@@ -528,7 +551,7 @@ function ForeverHorizonSkirt({
         const inX = Math.min(wx - minActX, maxActX - wx);
         const inZ = Math.min(wz - minActZ, maxActZ - wz);
         const inDepth = Math.max(0, Math.min(inX, inZ));
-        return sampleCorridorGround(wx, wz) - 0.45 - Math.min(16.0, inDepth * 0.28);
+        return sampleCorridorGround(wx, wz) - 0.45 - Math.min(18.0, inDepth * 0.28);
       }
       const macroH = evaluateMacroHorizonHeight(wx, wz);
       if (distOut < 440.0) {
@@ -540,13 +563,14 @@ function ForeverHorizonSkirt({
       return macroH;
     };
 
+    const warp = (u: number): number => u * (0.032 + 0.968 * u * u);
+
     for (let r = 0; r <= segs; r++) {
       const uz = (r / segs) * 2 - 1;
-      // Non-linear warp concentrates skirt vertices near the active corridor boundary (~22m) and stretches to ±24km
-      const wz = centerZ + halfSpan * uz * (0.055 + 0.945 * uz * uz);
+      const wz = centerZ + halfSpan * warp(uz);
       for (let c = 0; c <= segs; c++) {
         const ux = (c / segs) * 2 - 1;
-        const wx = halfSpan * ux * (0.042 + 0.958 * ux * ux);
+        const wx = centerX + halfSpan * warp(ux);
         const idx = r * stride + c;
         const wy = sampleSkirtY(wx, wz);
         wxGrid[idx] = wx;
@@ -582,11 +606,10 @@ function ForeverHorizonSkirt({
         normals[idx * 3 + 2] = -dhdz * invLen;
 
         const wy = positions[idx * 3 + 1]!;
-        // aBiome = (desert, oasis, lake, snow): keep oasis/lake 0 so distant desert peaks never turn oasis green
         biome[idx * 4] = 0.96;
         biome[idx * 4 + 1] = 0.0;
         biome[idx * 4 + 2] = 0.0;
-        biome[idx * 4 + 3] = Math.max(0, Math.min(1, (wy - 350) / 110));
+        biome[idx * 4 + 3] = Math.max(0, Math.min(1, (wy - 640) / 150));
       }
     }
 
@@ -628,10 +651,10 @@ function ForeverHorizonSkirt({
     g.setAttribute("aScorch", new THREE.BufferAttribute(scorch, 1));
     g.setAttribute("aBiome", new THREE.BufferAttribute(biome, 4));
     g.setIndex(new THREE.BufferAttribute(triIndices, 1));
-    g.computeBoundingSphere();
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(centerX, 0, centerZ), halfSpan * 1.5);
     return g;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed, activeChunkZ, sampleCorridorGround, evaluateMacroHorizonHeight]);
+  }, [seed, activeChunkZ, camSectorX, sampleCorridorGround, evaluateMacroHorizonHeight]);
 
   useEffect(() => {
     return () => geo.dispose();
@@ -645,6 +668,120 @@ function ForeverHorizonSkirt({
       raycast={NOOP_RAYCAST}
       receiveShadow
     />
+  );
+}
+
+/**
+ * Forever Road ±45 km (`90 km` total span) Continuous Macro Highway Ribbon:
+ * Extends the crowned highway spline seamlessly ahead of and behind the active 5-chunk high-res
+ * corridor so zooming out to planetary altitude shows the road snaking endlessly to the horizon.
+ */
+function InfiniteForeverRoadMacroRibbon({
+  seed,
+  activeChunkZ,
+  roadTex,
+}: {
+  seed: string;
+  activeChunkZ: number;
+  roadTex: THREE.Texture;
+}) {
+  const geo = useMemo(() => {
+    const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
+    const minActZ = (activeChunkZ - 1) * CHUNK_SIZE;
+    const maxActZ = (activeChunkZ + 4) * CHUNK_SIZE;
+    const centerZ = (activeChunkZ + 1.5) * CHUNK_SIZE;
+    const step = 48;
+    const baseHalfW = 5.4;
+
+    const segments: Array<{ z0: number; z1: number }> = [
+      { z0: (activeChunkZ - 440) * CHUNK_SIZE, z1: minActZ + 8 },
+      { z0: maxActZ - 8, z1: (activeChunkZ + 445) * CHUNK_SIZE },
+    ];
+
+    const posList: number[] = [];
+    const normList: number[] = [];
+    const uvList: number[] = [];
+    const idxList: number[] = [];
+
+    for (const seg of segments) {
+      const stepsCount = Math.max(2, Math.ceil((seg.z1 - seg.z0) / step));
+      const baseVert = posList.length / 3;
+      let distAcc = 0;
+      let prevX = 0;
+      let prevZ = 0;
+
+      for (let i = 0; i <= stepsCount; i++) {
+        const t = i / stepsCount;
+        const z = seg.z0 + (seg.z1 - seg.z0) * t;
+        const cx = evaluateInfiniteHighwayX(seedInt, z);
+        const cy = evaluateInfiniteHighwayY(seedInt, z) + 0.52;
+
+        if (i > 0) {
+          distAcc += Math.hypot(cx - prevX, z - prevZ);
+        }
+        prevX = cx;
+        prevZ = z;
+
+        const dx =
+          evaluateInfiniteHighwayX(seedInt, z + 8) - evaluateInfiniteHighwayX(seedInt, z - 8);
+        const dz = 16;
+        const invLen = 1 / Math.hypot(dx, dz);
+        const nx = dz * invLen;
+        const nz = -dx * invLen;
+
+        const absDz = Math.abs(z - centerZ);
+        const taper =
+          absDz <= 105000
+            ? 1
+            : absDz >= 140000
+              ? 0.02
+              : 1 - ((absDz - 105000) / 35000) * 0.98;
+        const halfW = baseHalfW * taper;
+
+        // Left shoulder, crowned center, right shoulder
+        posList.push(cx - nx * halfW, cy - 0.08, z - nz * halfW);
+        posList.push(cx, cy + 0.08, z);
+        posList.push(cx + nx * halfW, cy - 0.08, z + nz * halfW);
+
+        normList.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+        const vCoord = distAcc / 16.0;
+        uvList.push(0, vCoord, 0.5, vCoord, 1, vCoord);
+
+        if (i < stepsCount) {
+          const r0 = baseVert + i * 3;
+          const r1 = r0 + 3;
+          idxList.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+          idxList.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
+        }
+      }
+    }
+
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(posList), 3));
+    g.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normList), 3));
+    g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvList), 2));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(idxList), 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, centerZ), 155000);
+    return g;
+  }, [seed, activeChunkZ]);
+
+  useEffect(() => {
+    return () => geo.dispose();
+  }, [geo]);
+
+  return (
+    <mesh geometry={geo} frustumCulled={false} raycast={NOOP_RAYCAST} receiveShadow>
+      <meshStandardMaterial
+        color="#ffffff"
+        map={roadTex}
+        roughness={0.84}
+        metalness={0.05}
+        flatShading
+        polygonOffset
+        polygonOffsetFactor={-1}
+        polygonOffsetUnits={-1}
+      />
+    </mesh>
   );
 }
 
@@ -801,6 +938,7 @@ export function TerrainSystem({
   const brushRadius = useEditorStore((s) => s.brushRadius);
   const brushStrength = useEditorStore((s) => s.brushStrength);
   const c12BuildMode = useEditorStore((s) => s.c12BuildMode);
+  const cityPreset = useEditorStore((s) => s.cityPreset);
   const c12Tier = useEditorStore((s) => s.c12Tier);
   const c12PieceKind = useEditorStore((s) => s.c12PieceKind);
   const zonePreset = useEditorStore((s) => s.zonePreset);
@@ -827,6 +965,12 @@ export function TerrainSystem({
     snappedSocket: boolean;
   } | null>(null);
   const [c12TierAnchor, setC12TierAnchor] = useState<[number, number, number] | null>(null);
+  const [cityPreview, setCityPreview] = useState<{
+    pos: [number, number, number];
+    widthM: number;
+    depthM: number;
+    rotY: number;
+  } | null>(null);
   const [rciPreviewBox, setRciPreviewBox] = useState<{
     box: SnappedRciZoneBox;
     groundY: number;
@@ -909,7 +1053,10 @@ export function TerrainSystem({
       rciLatestBoxRef.current = null;
       setRciPreviewBox(null);
     }
-  }, [tool]);
+    if (tool !== "c12" || c12BuildMode !== "city") {
+      setCityPreview(null);
+    }
+  }, [tool, c12BuildMode]);
 
   const terrainWorkerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef(0);
@@ -1192,11 +1339,11 @@ export function TerrainSystem({
       tool === "zone" || (tool === "c12" && c12BuildMode !== "zone") ? 1.0 : 0.0;
     terrainMat.uniforms.uAridBlend.value = mode === "highway" ? 1.0 : 0.0;
 
-    // NOFOG invariant: push atmospheric distance blend beyond 85-145 km so zero fog curtain cages the world
-    terrainMat.uniforms.uFogNear.value = 85000.0;
-    terrainMat.uniforms.uFogFar.value = 145000.0;
-    oceanMat.uniforms.uFogNear.value = 85000.0;
-    oceanMat.uniforms.uFogFar.value = 145000.0;
+    // NOFOG invariant: 0..115 km stays 100% pure haze-free RGB555; outer 115..340 km rim dissolves into exact sky horizon inside 420 km clipmaps
+    terrainMat.uniforms.uFogNear.value = 115000.0;
+    terrainMat.uniforms.uFogFar.value = 340000.0;
+    oceanMat.uniforms.uFogNear.value = 115000.0;
+    oceanMat.uniforms.uFogFar.value = 340000.0;
 
     terrainMat.uniforms.uFogColor.value.set(fogHex);
     oceanMat.uniforms.uFogColor.value.set(fogHex);
@@ -1317,6 +1464,30 @@ export function TerrainSystem({
       return found ? snapRoadTangentToC12Yaw(bestTx, bestTz) : c12Yaw;
     },
     [rciSnapRoadYaw, c12Yaw, built.roadBranches],
+  );
+
+  const snapCityAnchor = useCallback(
+    (wx: number, wz: number) => {
+      const yaw = resolveEffectiveZoneYaw(wx, wz);
+      const basis = getC12CyclotomicBasis(yaw);
+      const snapStep = RCI_CELL_METRES * 2;
+      const u = Math.round((wx * basis.ux + wz * basis.uz) / snapStep) * snapStep;
+      const v = Math.round((wx * basis.vx + wz * basis.vz) / snapStep) * snapStep;
+      const cx = Number((u * basis.ux + v * basis.vx).toFixed(2));
+      const cz = Number((u * basis.uz + v * basis.vz).toFixed(2));
+      const dims = getCityPresetGridDimensions(cityPreset);
+      const widthM = (dims.blocksU * (dims.blockInteriorCellsU + 4) + 2) * RCI_CELL_METRES;
+      const depthM = (dims.blocksV * (dims.blockInteriorCellsV + 4) + 2) * RCI_CELL_METRES;
+      return {
+        cx,
+        cz,
+        yawStep: basis.yawStep,
+        rotY: basis.yawRad,
+        widthM,
+        depthM,
+      };
+    },
+    [cityPreset, resolveEffectiveZoneYaw],
   );
 
   useEffect(() => {
@@ -1526,7 +1697,17 @@ export function TerrainSystem({
           return next;
         });
       } else if (tool === "c12") {
-        if (c12BuildMode === "tier") {
+        if (c12BuildMode === "city") {
+          const snapped = snapCityAnchor(pt.x, pt.z);
+          pushOp({
+            id: makeOpId(),
+            t: "city_fn",
+            preset: cityPreset,
+            cx: snapped.cx,
+            cz: snapped.cz,
+            yawStep: snapped.yawStep,
+          });
+        } else if (c12BuildMode === "tier") {
           const snapX = Math.round(pt.x / SIDE_METRES) * SIDE_METRES;
           const snapZ = Math.round(pt.z / SIDE_METRES) * SIDE_METRES;
           pushOp({
@@ -1591,6 +1772,7 @@ export function TerrainSystem({
       c12PieceKind,
       c12Tier,
       c12Yaw,
+      cityPreset,
       evaluateC12PieceCandidate,
       finishValheimStroke,
       pushOp,
@@ -1599,6 +1781,7 @@ export function TerrainSystem({
       resolveEffectiveZoneYaw,
       setOrbitEnabled,
       setSpurPointCount,
+      snapCityAnchor,
       tool,
       triggerKootaCraterAt,
       zonePreset,
@@ -1643,10 +1826,38 @@ export function TerrainSystem({
           }
         }
       } else if (tool === "c12") {
-        if (c12BuildMode === "piece") {
+        if (c12BuildMode === "city") {
+          const snapped = snapCityAnchor(pt.x, pt.z);
+          const sy = Math.max(2.0, built.sampleSeabedOrGround(snapped.cx, snapped.cz));
+          setCityPreview((prev) => {
+            if (
+              prev &&
+              prev.pos[0] === snapped.cx &&
+              prev.pos[2] === snapped.cz &&
+              prev.widthM === snapped.widthM &&
+              prev.depthM === snapped.depthM &&
+              Math.abs(prev.rotY - snapped.rotY) < 1e-4 &&
+              Math.abs(prev.pos[1] - sy) < 0.15
+            ) {
+              return prev;
+            }
+            return {
+              pos: [snapped.cx, sy, snapped.cz],
+              widthM: snapped.widthM,
+              depthM: snapped.depthM,
+              rotY: snapped.rotY,
+            };
+          });
+          setC12Candidate(null);
+          setC12TierAnchor(null);
+          if (reticleReadoutSink.statusEl) {
+            reticleReadoutSink.statusEl.textContent = `City Gen ${CITY_PRESET_LABELS[cityPreset]} · ${snapped.widthM}×${snapped.depthM}m · Yaw ${snapped.yawStep * 30}°`;
+          }
+        } else if (c12BuildMode === "piece") {
           const cand = evaluateC12PieceCandidate(pt.x, pt.y, pt.z);
           setC12Candidate(cand);
           setC12TierAnchor(null);
+          setCityPreview(null);
           if (reticleReadoutSink.statusEl) {
             reticleReadoutSink.statusEl.textContent = cand.ok
               ? `${c12PieceKind} · ${cand.snappedSocket ? "Socket Snap" : "3m Lattice"} OK`
@@ -1658,12 +1869,14 @@ export function TerrainSystem({
           const sy = built.sampleSeabedOrGround(sx, sz);
           setC12TierAnchor([sx, sy, sz]);
           setC12Candidate(null);
+          setCityPreview(null);
           if (reticleReadoutSink.statusEl) {
             reticleReadoutSink.statusEl.textContent = `Plan ${c12Tier} · Yaw ${c12Yaw * 30}°`;
           }
         } else {
           setC12Candidate(null);
           setC12TierAnchor(null);
+          setCityPreview(null);
           if (reticleReadoutSink.statusEl) {
             reticleReadoutSink.statusEl.textContent = `Facility ${zonePreset}`;
           }
@@ -1713,10 +1926,12 @@ export function TerrainSystem({
       c12PieceKind,
       c12Tier,
       c12Yaw,
+      cityPreset,
       evaluateC12PieceCandidate,
       rciArchetype,
       resolveEffectiveZoneYaw,
       sculptMode,
+      snapCityAnchor,
       spurPoints.length,
       spurPreview,
       terrainMat,
@@ -1868,15 +2083,22 @@ export function TerrainSystem({
         />
       ))}
 
-      {/* Forever Road ±24 km Flat-Lit Desert / Mesa / Mountain Horizon Skirt (NOFOG) */}
+      {/* Forever Road ±240 km Continental Horizon Clipmap + ±45 km Macro Highway Ribbon (NOFOG) */}
       {mode === "highway" && (
-        <ForeverHorizonSkirt
-          seed={seed}
-          activeChunkZ={activeChunkZ}
-          sampleCorridorGround={built.sampleSeabedOrGround}
-          evaluateMacroHorizonHeight={built.evaluateMacroHorizonHeight}
-          material={terrainMat}
-        />
+        <>
+          <ForeverHorizonSkirt
+            seed={seed}
+            activeChunkZ={activeChunkZ}
+            sampleCorridorGround={built.sampleSeabedOrGround}
+            evaluateMacroHorizonHeight={built.evaluateMacroHorizonHeight}
+            material={terrainMat}
+          />
+          <InfiniteForeverRoadMacroRibbon
+            seed={seed}
+            activeChunkZ={activeChunkZ}
+            roadTex={roadTex}
+          />
+        </>
       )}
 
       {/* Procedural 5-Part Faceted Cliff Outcrops (InstancedMesh + Fixed Rapier Colliders) */}
@@ -1943,6 +2165,30 @@ export function TerrainSystem({
           rotY={startGantry.rotY}
           halfWidth={built.roadHalfWidth}
         />
+      )}
+
+      {/* Split-Grammar Procedural City Generator Footprint Preview */}
+      {tool === "c12" && c12BuildMode === "city" && cityPreview && (
+        <group position={cityPreview.pos} rotation={[0, cityPreview.rotY, 0]}>
+          <mesh position={[0, STOREY_METRES * 1.5, 0]} raycast={NOOP_RAYCAST}>
+            <boxGeometry args={[cityPreview.widthM, STOREY_METRES * 3, cityPreview.depthM]} />
+            <meshBasicMaterial
+              color="#f59e0b"
+              transparent
+              opacity={0.22}
+              depthWrite={false}
+            />
+          </mesh>
+          <mesh position={[0, 0.2, 0]} raycast={NOOP_RAYCAST}>
+            <boxGeometry args={[cityPreview.widthM + 0.6, 0.35, cityPreview.depthM + 0.6]} />
+            <meshBasicMaterial
+              color="#38bdf8"
+              wireframe
+              transparent
+              opacity={0.85}
+            />
+          </mesh>
+        </group>
       )}
 
       {/* @khr3/c12 Settlement Tier Footprint Preview */}

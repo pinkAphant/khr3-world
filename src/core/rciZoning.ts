@@ -8,6 +8,7 @@ import {
 } from "@khr3/c12";
 import { childSeed, mulberry32 } from "@khr3/roads";
 import type { RciArchetype, RciStyleFilter } from "../types/protocol";
+import { compileSplitGrammarBuilding } from "./cityGenerator";
 
 export const RCI_CELL_METRES = SIDE_METRES; // 3.0 m exact @khr3/c12 module
 export const RCI_STREET_METRES = SIDE_METRES * 2; // 6.0 m 2-lane C12 street tile
@@ -539,38 +540,41 @@ function populateResidentialLot(
     (styleFilter === "auto" && lot.wCells >= 4 && lot.dCells >= 4 && rng() < 0.36);
 
   if (wantApartment && lot.wCells >= 4 && lot.dCells >= 4) {
-    const subStyle = "apartment";
-    const tiers = rng() < 0.55 ? 2 : 1;
-    for (let t = 0; t < tiers; t++) {
-      placeInParcel(
-        instances,
-        lotX,
-        lotY,
-        lotZ,
-        lotRotY,
-        "c12_rci_apartment_core_12x12.glb",
-        0,
-        t * 7.22,
-        0,
-        0,
-        zoneId,
-        "residential",
-        subStyle,
-      );
-    }
-    const totalH = tiers * 7.28;
-    pushParcelCollider(colliders, lotX, lotY, lotZ, lotRotY, 0, totalH * 0.5, 0, 5.85, totalH * 0.5, 5.85, zoneId);
-    overlays.push({
+    const built = compileSplitGrammarBuilding({
+      kind: "apartment_midrise",
+      seedInt: Math.floor(rng() * 0x7fffffff),
       x: lotX,
       y: lotY,
       z: lotZ,
       rotY: lotRotY,
-      widthM: wM - 0.3,
-      depthM: dM - 0.3,
-      archetype: "residential",
-      subStyle,
+      widthCells: lot.wCells,
+      depthCells: lot.dCells,
+      storeys: rng() < 0.55 ? 6 : 4,
       zoneId,
     });
+    instances.push(...built.instances);
+    colliders.push(...built.colliders);
+    overlays.push(built.lotOverlay);
+    return;
+  }
+
+  // Spawn CGA Split-Grammar Modular Custom Houses (`Floor -> Middle -> Roof` + Porch + Garage + Starter Rooms!) on 2x3+ residential parcels
+  if (lot.wCells >= 2 && lot.dCells >= 3 && rng() < 0.65) {
+    const built = compileSplitGrammarBuilding({
+      kind: "modular_rambler",
+      seedInt: Math.floor(rng() * 0x7fffffff),
+      x: lotX,
+      y: lotY,
+      z: lotZ,
+      rotY: lotRotY,
+      widthCells: lot.wCells,
+      depthCells: lot.dCells,
+      storeys: rng() < 0.45 ? 2 : 1,
+      zoneId,
+    });
+    instances.push(...built.instances);
+    colliders.push(...built.colliders);
+    overlays.push(built.lotOverlay);
     return;
   }
 
@@ -740,72 +744,43 @@ function populateCommercialLot(
   const dM = lot.dCells * RCI_CELL_METRES;
   const chosen = pickCommercialStyle(styleFilter, lot, lotOrdinal, rng);
 
+  // Auto commercial zones on 3x3+ / 4x4+ parcels can spawn multi-storey glass Curtain-Wall Skyscrapers!
+  if (styleFilter === "auto" && lot.wCells >= 3 && lot.dCells >= 3 && rng() < 0.42) {
+    const built = compileSplitGrammarBuilding({
+      kind: "curtain_tower",
+      seedInt: Math.floor(rng() * 0x7fffffff),
+      x: lotX,
+      y: lotY,
+      z: lotZ,
+      rotY: lotRotY,
+      widthCells: lot.wCells,
+      depthCells: lot.dCells,
+      storeys: 3 + Math.floor(rng() * 4),
+      zoneId,
+    });
+    instances.push(...built.instances);
+    colliders.push(...built.colliders);
+    overlays.push(built.lotOverlay);
+    return;
+  }
+
   if (chosen === "hotel" && lot.wCells >= 2 && lot.dCells >= 3) {
-    const storeys = rng() < 0.5 ? 3 : 2;
-    for (let s = 0; s < storeys; s++) {
-      placeInParcel(
-        instances,
-        lotX,
-        lotY,
-        lotZ,
-        lotRotY,
-        "c12_hotel_room_standard_6x9.glb",
-        0,
-        s * 3.0,
-        -0.15,
-        0,
-        zoneId,
-        "commercial",
-        "hotel",
-      );
-    }
-    placeInParcel(
-      instances,
-      lotX,
-      lotY,
-      lotZ,
-      lotRotY,
-      "c12_hotel_entrance_auto_6x3.glb",
-      0,
-      0,
-      4.38,
-      0,
+    const built = compileSplitGrammarBuilding({
+      kind: "grand_hotel",
+      seedInt: Math.floor(rng() * 0x7fffffff),
+      x: lotX,
+      y: lotY,
+      z: lotZ,
+      rotY: lotRotY,
+      widthCells: lot.wCells,
+      depthCells: lot.dCells,
+      storeys: rng() < 0.5 ? 4 : 3,
       zoneId,
-      "commercial",
-      "hotel",
-    );
-    placeInParcel(
-      instances,
-      lotX,
-      lotY,
-      lotZ,
-      lotRotY,
-      "c12_hotel_fascia_identity_a_9m.glb",
-      0,
-      storeys * 3.0,
-      4.35,
-      0,
-      zoneId,
-      "commercial",
-      "hotel",
-    );
-    placeInParcel(
-      instances,
-      lotX,
-      lotY,
-      lotZ,
-      lotRotY,
-      "roadside_motel_vacancy_pylon.glb",
-      2.45,
-      0,
-      4.45,
-      0,
-      zoneId,
-      "commercial",
-      "hotel",
-    );
-    const totalH = storeys * 3.0 + 0.45;
-    pushParcelCollider(colliders, lotX, lotY, lotZ, lotRotY, 0, totalH * 0.5, -0.1, 2.95, totalH * 0.5, 4.45, zoneId);
+    });
+    instances.push(...built.instances);
+    colliders.push(...built.colliders);
+    overlays.push(built.lotOverlay);
+    return;
   } else if (chosen === "deli" && lot.wCells >= 3 && lot.dCells >= 4) {
     placeInParcel(instances, lotX, lotY, lotZ, lotRotY, "c12_rci_diner_9x12.glb", 0, 0, -0.35, 0, zoneId, "commercial", "deli");
     placeInParcel(instances, lotX, lotY, lotZ, lotRotY, "facade_bodega_3x3.glb", -1.5, 0, 5.7, 0, zoneId, "commercial", "deli");

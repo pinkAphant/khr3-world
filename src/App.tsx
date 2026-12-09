@@ -122,11 +122,12 @@ function AtmosphericSkyDome() {
           void main() {
             vec3 d = normalize(vDir);
             float h = clamp(d.y, 0.0, 1.0);
-            vec3 sky = mix(uHorizonColor, uZenithColor, pow(h, 0.38));
+            float skyT = smoothstep(0.0, 0.88, h) * 0.65 + pow(h, 0.85) * 0.35;
+            vec3 sky = mix(uHorizonColor, uZenithColor, skyT);
 
             float sunAmt = max(dot(d, uSunDir), 0.0);
             vec3 mieGlow = vec3(1.0, 0.92, 0.76) * (pow(sunAmt, 12.0) * 0.24 + pow(sunAmt, 240.0) * 0.85);
-            sky += mieGlow * smoothstep(-0.05, 0.15, d.y);
+            sky += mieGlow * smoothstep(0.0, 0.18, d.y);
 
             gl_FragColor = vec4(sky, 1.0);
           }
@@ -165,7 +166,7 @@ function AtmosphericSkyDome() {
       frustumCulled={false}
       raycast={() => null}
     >
-      <sphereGeometry args={[135000, 32, 20]} />
+      <sphereGeometry args={[600000, 32, 24]} />
     </mesh>
   );
 }
@@ -370,14 +371,14 @@ function TopologyCameraFramer({
 
     animActiveRef.current = false;
     if (mode === "highway") {
-      camera.position.set(68, 92, -64);
-      orbitRef.current?.target.set(4, 14, 240);
+      camera.position.set(104, 48, 76);
+      orbitRef.current?.target.set(34, 13, 218);
     } else if (mode === "racetrack") {
       camera.position.set(255, 148, 275);
       orbitRef.current?.target.set(0, 10, 0);
     } else if (mode === "c12") {
-      camera.position.set(-42, 74, 34);
-      orbitRef.current?.target.set(-160, 12, -138);
+      camera.position.set(-24, 82, 22);
+      orbitRef.current?.target.set(-156, 16, -128);
     } else if (mode === "planet") {
       camera.position.set(-105, 72, 345);
       orbitRef.current?.target.set(0, 4, 16);
@@ -543,7 +544,7 @@ export function App() {
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.05,
           }}
-          camera={{ position: [2380, 1380, 2860], fov: 45, near: 1.0, far: 160000 }}
+          camera={{ position: [2380, 1380, 2860], fov: 45, near: 1.2, far: 680000 }}
         >
           {IS_SOFTWARE_GL && <SoftwareFramePacer />}
           <SceneAtmosphere />

@@ -997,6 +997,10 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
         lit = lit / (vec3(1.0) + max(vec3(0.0), lit - vec3(0.75)) * 0.55);
         lit = kolmoQuantizeRgb555(lit, gl_FragCoord.xy);
 
+        // Planetary outer-rim continuity (>115 km only; 0..115 km remains 100% pure NOFOG RGB555)
+        float farRim = smoothstep(uFogNear, uFogFar, camDist);
+        lit = mix(lit, uFogColor, farRim);
+
         // Interactive C12 lattice & sculpt brush overlays
         if (uC12GridActive > 0.5) {
           float distToCursor = length(vWorldPos.xz - uBrushPos.xz);
@@ -1096,6 +1100,9 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
 
         float restDepth = uWaterLevel - aSeabedY;
         float shoal = clamp((restDepth + 0.5) / 5.5, 0.06, 1.0);
+        // Attenuate 6-44m vertex trochoids past 1.8..7.5 km where radial clipmap rings exceed wavelength (eliminates macro bullseye aliasing)
+        float waveLod = 1.0 - smoothstep(1800.0, 7500.0, length(cameraPosition - baseWp.xyz));
+        float effShoal = shoal * waveLod;
 
         vec3 disp = vec3(0.0);
         vec3 dPdx = vec3(1.0, 0.0, 0.0);
@@ -1104,10 +1111,10 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         float jzz = 1.0;
         float jxz = 0.0;
 
-        addTrochoid(x0, vec2(0.881, 0.473), 0.62, 44.0, 0.34, shoal, disp, dPdx, dPdz, jxx, jzz, jxz);
-        addTrochoid(x0, vec2(-0.412, 0.911), 0.38, 25.0, 0.28, shoal, disp, dPdx, dPdz, jxx, jzz, jxz);
-        addTrochoid(x0, vec2(0.615, -0.788), 0.21, 13.5, 0.22, shoal, disp, dPdx, dPdz, jxx, jzz, jxz);
-        addTrochoid(x0, vec2(-0.936, -0.352), 0.11, 6.8, 0.14, shoal, disp, dPdx, dPdz, jxx, jzz, jxz);
+        addTrochoid(x0, vec2(0.881, 0.473), 0.62, 44.0, 0.34, effShoal, disp, dPdx, dPdz, jxx, jzz, jxz);
+        addTrochoid(x0, vec2(-0.412, 0.911), 0.38, 25.0, 0.28, effShoal, disp, dPdx, dPdz, jxx, jzz, jxz);
+        addTrochoid(x0, vec2(0.615, -0.788), 0.21, 13.5, 0.22, effShoal, disp, dPdx, dPdz, jxx, jzz, jxz);
+        addTrochoid(x0, vec2(-0.936, -0.352), 0.11, 6.8, 0.14, effShoal, disp, dPdx, dPdz, jxx, jzz, jxz);
 
         vec4 displacedWp = vec4(baseWp.xyz + disp, 1.0);
         vWorldPos = displacedWp.xyz;
@@ -1192,6 +1199,9 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         alpha *= smoothstep(0.0, 0.16, d + 0.04);
 
         col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
+        float farRim = smoothstep(uFogNear, uFogFar, camDist);
+        col = mix(col, uFogColor, farRim);
+        alpha = mix(alpha, 1.0, farRim);
         gl_FragColor = vec4(col, alpha);
       }
     `,

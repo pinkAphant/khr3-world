@@ -251,12 +251,27 @@ export {
   type RciPreviewCell,
 } from "./core/rciZoning";
 
+export {
+  CITY_PRESET_ORDER,
+  CITY_PRESET_LABELS,
+  compileSplitGrammarBuilding,
+  getCityPresetGridDimensions,
+  generateProceduralCity,
+  type SplitGrammarKind,
+  type SplitGrammarBuildingSpec,
+  type CompiledBuildingOutput,
+  type CityPadSpec,
+  type CityFunctionSpec,
+  type GeneratedCityResult,
+} from "./core/cityGenerator";
+
 export type {
   MapTopology,
   ValheimBrushMode,
   PiecePoseJSON,
   ZoneCode,
   RciArchetype,
+  CityPresetId,
   RciStyleFilter,
   MapOp,
   NetMessage,

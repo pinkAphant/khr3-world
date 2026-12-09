@@ -7,6 +7,7 @@ import { randomSeed, sanitizeSeed, type IslandFocusId } from "../core/kolmogorov
 import type { KolmoSiloClassification, KolmoSiloKind } from "../core/kolmoSilos";
 import type { StagedWorldGlb } from "../core/siloLoader";
 import type {
+  CityPresetId,
   MapOp,
   MapTopology,
   RciArchetype,
@@ -172,7 +173,7 @@ export const reticleReadoutSink: {
 /* ── Zustand Store (Four-Pillar World Builder + Traversal Test Rigs) ─── */
 export type EditorTool = "view" | "sculpt" | "road" | "c12" | "zone" | "crater" | "play";
 export type DriveMode = "foot" | "car" | "boat";
-export type C12AuthorMode = "tier" | "piece" | "zone";
+export type C12AuthorMode = "city" | "tier" | "piece" | "zone";
 
 export interface CustomSiloEntry {
   readonly id: string;
@@ -252,6 +253,7 @@ export interface EditorState {
   brushRadius: number;
   brushStrength: number;
   c12BuildMode: C12AuthorMode;
+  cityPreset: CityPresetId;
   c12Tier: SettlementTier;
   c12PieceKind: PieceKind;
   zonePreset: ZoneCode;
@@ -278,6 +280,7 @@ export interface EditorState {
   setTool: (tool: EditorTool) => void;
   setSculptMode: (mode: ValheimBrushMode) => void;
   setC12BuildMode: (mode: C12AuthorMode) => void;
+  setCityPreset: (preset: CityPresetId) => void;
   setC12Tier: (tier: SettlementTier) => void;
   setC12PieceKind: (kind: PieceKind) => void;
   setSpurPointCount: (n: number) => void;
@@ -336,7 +339,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   sculptMode: "raise",
   brushRadius: 36,
   brushStrength: 8.5,
-  c12BuildMode: "tier",
+  c12BuildMode: "city",
+  cityPreset: "metropolis",
   c12Tier: "village",
   c12PieceKind: "FoundationSquare",
   zonePreset: "BUNKER",
@@ -363,6 +367,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setTool: (tool) => set({ tool }),
   setSculptMode: (sculptMode) => set({ sculptMode, tool: "sculpt" }),
   setC12BuildMode: (c12BuildMode) => set({ c12BuildMode, tool: "c12" }),
+  setCityPreset: (cityPreset) => set({ cityPreset, c12BuildMode: "city", tool: "c12" }),
   setC12Tier: (c12Tier) => set({ c12Tier }),
   setC12PieceKind: (c12PieceKind) => set({ c12PieceKind }),
   setSpurPointCount: (spurPointCount) => set({ spurPointCount }),
@@ -626,6 +631,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const needsColliderBump =
         op.t === "zone" ||
         op.t === "rci_zone" ||
+        op.t === "city_fn" ||
         op.t === "c12_tier" ||
         op.t === "c12_piece" ||
         op.t === "spline_spur" ||

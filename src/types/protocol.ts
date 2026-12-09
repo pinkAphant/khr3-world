@@ -5,6 +5,12 @@ export type MapTopology = "island" | "highway" | "racetrack" | "c12" | "planet";
 export type ZoneCode = "C12" | "KHR3-C12" | "KHR3" | "SHAFT" | "BUNKER";
 export type ValheimBrushMode = "raise" | "lower" | "flatten" | "smooth";
 export type RciArchetype = "residential" | "commercial" | "industrial";
+export type CityPresetId =
+  | "metropolis"
+  | "coastal_town"
+  | "suburb"
+  | "highway_oasis"
+  | "industrial_hub";
 export type RciStyleFilter =
   | "auto"
   | "house"
@@ -58,6 +64,14 @@ export type MapOp =
       yawStep: number;
       widthCells: number;
       depthCells: number;
+    }
+  | {
+      id: string;
+      t: "city_fn";
+      preset: CityPresetId;
+      cx: number;
+      cz: number;
+      yawStep: number;
     }
   | {
       id: string;
