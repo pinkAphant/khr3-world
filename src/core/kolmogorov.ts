@@ -14,6 +14,7 @@ import {
   instanceBatches,
   latticePose,
   planSettlement,
+  poseFromJSON,
   poseToFloat,
   SIDE_METRES,
   type Building,
@@ -22,13 +23,28 @@ import {
   type RoadLike,
 } from "@khr3/c12";
 import type { MapOp, MapTopology, ZoneCode } from "../types/protocol";
+import {
+  applyCraterToChunk,
+  applyValheimBrushToChunk,
+  evaluateCraterProfile,
+  solveC12StructuralCollapse,
+  syncChunkRapierColumnHeights,
+} from "./destruction";
+import {
+  evaluateTectonicMassifRelief,
+  generateWorldCliffOutcrops,
+  getIslandAlpineRiver,
+  getIslandTectonicMassif,
+  type CliffOutcropInstance,
+  type IslandRiverSpline,
+} from "./geologySplines";
 import { FlatSpatialGrid, sminPoly, type SmoothMinOut } from "./spatialGrid";
 import {
   buildForeverRoadNetwork,
   buildIslandRingNetwork,
   createPeriodicSplineRoad,
   evaluateForeverCorridor,
-   evaluateForeverSectorGate,
+  evaluateForeverSectorGate,
   FOREVER_SECTOR_LEN,
   generateIslandRingNodes2D,
   sampleRoadPoints,
@@ -431,6 +447,8 @@ export interface TerrainChunkBuilt {
   roadMask: Float32Array;
   /** Per-vertex hydrological & geological splat weights `[desert, oasis, lake, snow]` */
   biomeData: Float32Array;
+  /** Per-vertex crater scorch weight `[0..1]` (`aScorch`) */
+  scorch: Float32Array;
 }
 
 export interface CausewaySpan {
@@ -445,6 +463,8 @@ export interface BuiltWorld {
   worldSpanX: number;
   worldSpanZ: number;
   inlandWaters: InlandWaterBody[];
+  river: IslandRiverSpline | null;
+  cliffs: CliffOutcropInstance[];
   road: RoadLike | null;
   roadSamples: RoadSamplePoint[];
   secondaryRoadSamples: RoadSamplePoint[];
@@ -459,10 +479,12 @@ export interface BuiltWorld {
   boatSpawn: { pos: [number, number, number]; rotY: number } | null;
   spawnPoint: [number, number, number];
   zones: ZonePlacement[];
+  c12Pieces: PlacedPiece[];
   c12Batches: InstanceBatch[];
   trees: ClutterInstance[];
   boulders: ClutterInstance[];
   sampleSeabedOrGround: (x: number, z: number) => number;
+  evaluateMacroHorizonHeight: (x: number, z: number) => number;
 }
 
 interface IslandEvalOut {
@@ -552,31 +574,17 @@ function evaluateIslandGeologyFast(
     inlandRelief +
     beachEase * valleyCarve * 4.2;
 
-  // 1 & 2. Great Northern Alpine Mountain Massif + Snowy Section
-  const xPlus340 = x + 340.0;
-  const zSpine = -690.0 + 0.00021 * xPlus340 * xPlus340;
-  const dxM = xPlus340 * (1 / 1420.0);
-  const dzM = (z - zSpine) * (1 / 1020.0);
-  const mtnRad2 = dxM * dxM * 0.76 + dzM * dzM;
-
-  if (mtnRad2 < 1.0 && distInland > 40) {
-    const mtnEnv = 1.0 - mtnRad2;
-    const mtnCoast = smoothstep(40, 420, distInland);
-    const mtnMask = mtnEnv * mtnEnv * (3.0 - 2.0 * mtnEnv) * mtnCoast;
-    if (mtnMask > 0.0005) {
-      const eroded = erodedAlpineMassif(sRidge, x + 420, z - 280, 560, 5);
-      const zPlus690 = z + 690;
-      const hornPeak = Math.exp(-(xPlus340 * xPlus340 + zPlus690 * zPlus690) * (1 / (470 * 470)));
-      const dx2 = x - 280, dz2 = z + 780;
-      const secondaryPeak = Math.exp(-(dx2 * dx2 + dz2 * dz2) * (1 / (410 * 410)));
-      const dx3 = x + 980, dz3 = z + 390;
-      const westSpur = Math.exp(-(dx3 * dx3 + dz3 * dz3) * (1 / (450 * 450)));
-      const erodedPow115 = eroded > 0 ? eroded * Math.pow(eroded, 0.15) : 0;
-      h +=
-        mtnMask * (erodedPow115 * 525.0 + 112.0) +
-        (hornPeak * 240.0 + secondaryPeak * 172.0 + westSpur * 138.0) *
-          (0.52 + 0.62 * eroded) *
-          smoothstep(60, 400, distInland);
+  // 1 & 2. Spline-Guided Tectonic Alpine Cordillera (Branched 3D Arêtes + Asymmetric Cliffs + Glacial Cirques)
+  if (distInland > 32) {
+    const massif = getIslandTectonicMassif(bank.seedInt);
+    if (x >= massif.minX && x <= massif.maxX && z >= massif.minZ && z <= massif.maxZ) {
+      const mtnCoast = smoothstep(32, 340, distInland);
+      const eroded = erodedAlpineMassif(sRidge, x + 420, z - 280, 520, 5);
+      const strataDetail = fbmC2(sDetail + 313, x * 0.0055, z * 0.0055, 2);
+      const areteRelief = evaluateTectonicMassifRelief(massif, x, z, eroded, strataDetail);
+      if (areteRelief > 0) {
+        h += areteRelief * mtnCoast;
+      }
     }
   }
 
@@ -702,6 +710,14 @@ function evaluateIslandGeologyFast(
     }
   }
 
+  // 3b. Monotonic Downhill Alpine River Gorge draining the +76.0m Cirque Lake into the Sea
+  const riverHit = getIslandAlpineRiver(bank.seedInt, LAKE_WATER_LEVEL).evaluateCarve(x, z, h);
+  if (riverHit.inInfluence) {
+    h = riverHit.bedY;
+    lakeMask = Math.max(lakeMask, riverHit.channelMask * 0.85);
+    desertMask *= 1.0 - riverHit.bankBlend * 0.85;
+  }
+
   let snowMask = 0;
   if (h > 195.0 && desertMask < 0.999) {
     const northCoolBias = smoothstep(-250, -950, z) * 48.0;
@@ -716,6 +732,35 @@ function evaluateIslandGeologyFast(
   out.lake = lakeMask;
   out.snow = snowMask;
   return out;
+}
+
+/**
+ * Fast macro-scale Mojave / Colorado Plateau desert & mountain range horizon evaluator (`±24 km`)
+ * surrounding Forever Road (`highway`) so `NOFOG` views have continuous mesa & cordillera skylines.
+ */
+function evaluateForeverMacroHorizonFast(bank: SeedBank, x: number, z: number): number {
+  const { sCont, sRidge, sDetail } = bank;
+  const basin =
+    11.0 +
+    fbmC2(sCont, x * 0.00075, z * 0.00075, 2, 0.45) * 2.5 +
+    fbmC2(sCont + 71, x * 0.002, z * 0.002, 2, 0.4) * 0.42;
+
+  const absX = Math.abs(x);
+  if (absX <= 420) return basin;
+
+  const mesaRise = smoothstep(420, 980, absX);
+  const rangeRise = smoothstep(1600, 7400, absX);
+  const eroded = erodedAlpineMassif(sRidge, x + 180, z - 90, 620, 4);
+  const rawBench = eroded * 4.2;
+  const benchIdx = Math.floor(rawBench);
+  const benchFrac = rawBench - benchIdx;
+  const terraced = (benchIdx + smoothstep(0.18, 0.78, benchFrac)) / 4.2;
+
+  const cordillera = erodedAlpineMassif(sRidge + 733, x * 0.45 - 600, z * 0.45 + 340, 1450, 4);
+  const highPeaks = fastPow135(cordillera) * 680.0;
+  const talus = fbmC2(sDetail, x * 0.0025, z * 0.0025, 2) * 8.5;
+
+  return basin + mesaRise * (terraced * 138.0 + talus) + rangeRise * highPeaks;
 }
 
 /**
@@ -1343,6 +1388,18 @@ function buildChunkLocalOpsKey(
     const op = ops[i];
     if (op.t === "road") {
       parts += `|R${op.i}:${op.x},${op.z}`;
+    } else if (op.t === "spline_spur") {
+      parts += `|SP${op.id}:${op.points.length}`;
+    } else if (op.t === "c12_tier") {
+      const reach = 920;
+      if (
+        op.x + reach >= minX &&
+        op.x - reach <= maxX &&
+        op.z + reach >= minZ &&
+        op.z - reach <= maxZ
+      ) {
+        parts += `|CT${op.id}:${op.tier},${op.x},${op.z},${op.yawStep}`;
+      }
     } else if (op.t === "sculpt") {
       const reach = op.r + 4;
       if (
@@ -1352,6 +1409,30 @@ function buildChunkLocalOpsKey(
         op.z - reach <= maxZ
       ) {
         parts += `|S${op.x},${op.z},${op.r},${op.d}`;
+      }
+    } else if (op.t === "valheim_stroke") {
+      const reach = op.r + 6;
+      for (let k = 0; k < op.points.length; k++) {
+        const pt = op.points[k]!;
+        if (
+          pt[0] + reach >= minX &&
+          pt[0] - reach <= maxX &&
+          pt[1] + reach >= minZ &&
+          pt[1] - reach <= maxZ
+        ) {
+          parts += `|VS${op.id}`;
+          break;
+        }
+      }
+    } else if (op.t === "crater") {
+      const reach = op.r * 1.3 + 6;
+      if (
+        op.x + reach >= minX &&
+        op.x - reach <= maxX &&
+        op.z + reach >= minZ &&
+        op.z - reach <= maxZ
+      ) {
+        parts += `|CR${op.id}:${op.x},${op.z},${op.r},${op.depth}`;
       }
     } else if (op.t === "zone") {
       const reach = op.r + 36;
@@ -1497,6 +1578,27 @@ export function buildKolmogorovWorld(
     });
   }
 
+  // User-authored `@khr3/roads` `roadFromPoints` spline spurs (`t === "spline_spur"`)
+  const spurOps = ops.filter(
+    (o): o is Extract<MapOp, { t: "spline_spur" }> => o.t === "spline_spur" && o.points.length >= 2,
+  );
+  for (let sIdx = 0; sIdx < spurOps.length; sIdx++) {
+    const sp = spurOps[sIdx]!;
+    const spurRoad = roadFromPoints(sp.points, sp.halfWidth, 3.0);
+    roadBranches.push({
+      id: `user-spur-${sp.id}`,
+      road: spurRoad,
+      samples: sampleRoadPoints(spurRoad, 3.0, false),
+      halfWidth: sp.halfWidth,
+      closed: false,
+      layerOrder: 2 + sIdx,
+      startSplitTaperM: 0,
+      endSplitTaperM: 0,
+      innerSide: "none",
+      allowSettlement: true,
+    });
+  }
+
   const verge = mode === "island" ? 8.2 : mode === "racetrack" ? 2.8 : 2.4;
   const minShoulder = mode === "island" ? 24.0 : 12.0;
   const maxSlopeTan = Math.tan(mode === "island" ? 0.44 : 0.54);
@@ -1506,7 +1608,7 @@ export function buildKolmogorovWorld(
     indexedRoads.length > 0 ? buildMultiRoadSpatialIndex(indexedRoads, verge, 3.5) : null;
 
   // 2. Plan `@khr3/c12` settlements with multi-road split-clearance filtering!
-  const c12Pieces: PlacedPiece[] = [];
+  let c12Pieces: PlacedPiece[] = [];
   const zones: ZonePlacement[] = [];
   const lotPads: LotPadOBB[] = [];
 
@@ -1563,8 +1665,41 @@ export function buildKolmogorovWorld(
     }
   }
 
+  // User-stamped `@khr3/c12` Settlement Tiers (`t === "c12_tier"` via `planSettlement`)
+  const tierOps = ops.filter((o): o is Extract<MapOp, { t: "c12_tier" }> => o.t === "c12_tier");
+  for (const to of tierOps) {
+    const yawRad = (((to.yawStep % 12) + 12) % 12) * (Math.PI / 6);
+    const tx = Math.sin(yawRad);
+    const tz = Math.cos(yawRad);
+    const span = to.tier === "village" ? 180 : to.tier === "town" ? 260 : 340;
+    const halfSpan = span * 0.5;
+    const pts: V3[] = [];
+    for (let s = -halfSpan; s <= halfSpan; s += 24) {
+      const px = to.x + tx * s;
+      const pz = to.z + tz * s;
+      const py = Math.max(1.8, evaluateWildLandFast(bank, mode, px, pz));
+      pts.push([px, py, pz]);
+    }
+    const localAvenue = roadFromPoints(pts, C12_ROAD_HALF_WIDTH, 3.5);
+    const planned = planSettlement(localAvenue, to.tier, childSeed(seedInt, `tier-${to.id}`), {
+      setback: 2.5,
+    });
+    appendFilteredSettlement(planned, roadIndex?.nearest ?? null, lotPads, c12Pieces);
+    // Include the local avenue's street tiles too
+    for (const st of planned.streets) {
+      appendStreetPad(lotPads, st);
+    }
+  }
+
   const sculptOps = ops.filter((o): o is Extract<MapOp, { t: "sculpt" }> => o.t === "sculpt");
+  const valheimOps = ops.filter(
+    (o): o is Extract<MapOp, { t: "valheim_stroke" }> => o.t === "valheim_stroke",
+  );
+  const craterOps = ops.filter((o): o is Extract<MapOp, { t: "crater" }> => o.t === "crater");
   const zoneOps = ops.filter((o): o is Extract<MapOp, { t: "zone" }> => o.t === "zone");
+  const c12PieceOps = ops.filter(
+    (o): o is Extract<MapOp, { t: "c12_piece" }> => o.t === "c12_piece",
+  );
   const gradeLotPads = buildLotPadSpatialIndex(lotPads);
 
   const evaluateSurfaceInto = (
@@ -1573,6 +1708,7 @@ export function buildKolmogorovWorld(
     out: SurfaceSample,
     localSculpts: ReadonlyArray<Extract<MapOp, { t: "sculpt" }>> = sculptOps,
     localZones: ReadonlyArray<Extract<MapOp, { t: "zone" }>> = zoneOps,
+    includeValheimAndCraters = true,
   ): SurfaceSample => {
     let h = 0;
     let desert = 0;
@@ -1620,7 +1756,7 @@ export function buildKolmogorovWorld(
       h = gradeLotPads(x, z, h, maxSlopeTan);
     }
 
-    // 3. Explicit user sculpt brushes
+    // 3. Explicit legacy sculpt brushes
     for (let i = 0; i < localSculpts.length; i++) {
       const sc = localSculpts[i];
       const dx = x - sc.x;
@@ -1644,6 +1780,39 @@ export function buildKolmogorovWorld(
         const targetY = Math.max(2.5, evaluateWildLandFast(bank, mode, zo.x, zo.z));
         const w = d <= zo.r ? 1 : smoothstep(6, 0, d - zo.r);
         h = h + (targetY - h) * w;
+      }
+    }
+
+    // 5. Pointwise evaluation of Valheim strokes & Koota craters for `sampleSeabedOrGround` queries
+    if (includeValheimAndCraters) {
+      for (let i = 0; i < valheimOps.length; i++) {
+        const vo = valheimOps[i]!;
+        if (vo.mode === "smooth") continue;
+        const r2 = vo.r * vo.r;
+        const flattenRate = Math.min(0.92, Math.max(0.18, vo.strength * 0.1));
+        for (let k = 0; k < vo.points.length; k++) {
+          const pt = vo.points[k]!;
+          const dx = x - pt[0];
+          const dz = z - pt[1];
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= r2) continue;
+          const u = Math.sqrt(d2) / vo.r;
+          if (vo.mode === "flatten") {
+            const targetY = vo.targetY ?? h;
+            const w = (u <= 0.52 ? 1.0 : 1.0 - smoothstep(0.52, 1.0, u)) * flattenRate;
+            h = h + (targetY - h) * w;
+          } else {
+            const sign = vo.mode === "lower" ? -1 : 1;
+            h += sign * vo.strength * (1.0 - smoothstep(0, 1, u));
+          }
+        }
+      }
+      for (let i = 0; i < craterOps.length; i++) {
+        const cr = craterOps[i]!;
+        const dist = Math.hypot(x - cr.x, z - cr.z);
+        if (dist < cr.r * 1.24) {
+          h += evaluateCraterProfile(dist, cr.r, cr.depth).heightDelta;
+        }
       }
     }
 
@@ -1682,6 +1851,28 @@ export function buildKolmogorovWorld(
         rot: zo.rot,
         r: zo.r,
       });
+    }
+  }
+
+  // Explicit user-snapped modular `@khr3/c12` socket pieces (`t === "c12_piece"`)
+  for (const po of c12PieceOps) {
+    c12Pieces.push({
+      id: po.pieceId,
+      kind: po.kind,
+      pose: poseFromJSON(po.pose),
+    });
+  }
+
+  // Replay Koota crater structural collapse BFS over placed `@khr3/c12` pieces!
+  if (craterOps.length > 0 && c12Pieces.length > 0) {
+    for (const cr of craterOps) {
+      const craterGroundY = evaluateSurfaceInto(cr.x, cr.z, _surfScratch).h;
+      const solved = solveC12StructuralCollapse({
+        pieces: c12Pieces,
+        crater: { x: cr.x, y: craterGroundY, z: cr.z, radius: cr.r, depth: cr.depth },
+        samplePostBlastGround: (gx, gz) => evaluateSurfaceInto(gx, gz, _surfScratch).h,
+      });
+      c12Pieces = solved.surviving;
     }
   }
 
@@ -1776,6 +1967,7 @@ export function buildKolmogorovWorld(
     const normals = new Float32Array(total * 3);
     const roadMask = new Float32Array(total);
     const biomeData = new Float32Array(total * 4);
+    const scorch = new Float32Array(total);
 
     for (let pi = 0; pi < padStride; pi++) {
       const z = originZ + (pi - 1) * stepM;
@@ -1786,7 +1978,7 @@ export function buildKolmogorovWorld(
 
       for (let pj = 0; pj < padStride; pj++) {
         const x = originX + (pj - 1) * stepM;
-        evaluateSurfaceInto(x, z, _surfScratch, chunkSculpts, chunkZones);
+        evaluateSurfaceInto(x, z, _surfScratch, chunkSculpts, chunkZones, false);
         const h = _surfScratch.h;
         paddedH[pRow + pj] = h;
 
@@ -1794,7 +1986,6 @@ export function buildKolmogorovWorld(
           const vj = pj - 1;
           const idx = rowOffset + vj;
           heights[idx] = h;
-          // Single-pass Rapier column-major write (`vj * chunkVerts + vi`) — zero extra transpose pass!
           rapierHeights[vj * chunkVerts + vi] = h;
           roadMask[idx] = _surfScratch.roadMask;
           const bOff = idx * 4;
@@ -1802,6 +1993,77 @@ export function buildKolmogorovWorld(
           biomeData[bOff + 1] = _surfScratch.oasis;
           biomeData[bOff + 2] = _surfScratch.lake;
           biomeData[bOff + 3] = _surfScratch.snow;
+        }
+      }
+    }
+
+    // Replay grid-space Valheim strokes (`raise`, `lower`, `flatten`, `smooth`) & Koota `crater` ops cleanly!
+    const hasLocalValheim = valheimOps.some((vo) =>
+      vo.points.some(
+        (pt) =>
+          pt[0] + vo.r + 6 >= padMinX &&
+          pt[0] - vo.r - 6 <= padMaxX &&
+          pt[1] + vo.r + 6 >= padMinZ &&
+          pt[1] - vo.r - 6 <= padMaxZ,
+      ),
+    );
+    const hasLocalCraters = craterOps.some(
+      (cr) =>
+        cr.x + cr.r * 1.3 + 6 >= padMinX &&
+        cr.x - cr.r * 1.3 - 6 <= padMaxX &&
+        cr.z + cr.r * 1.3 + 6 >= padMinZ &&
+        cr.z - cr.r * 1.3 - 6 <= padMaxZ,
+    );
+
+    if (hasLocalValheim || hasLocalCraters) {
+      const deltaBuf = new Float32Array(total);
+      const gridSpec = {
+        originX,
+        originZ,
+        size: chunkSize,
+        segments: chunkSegs,
+      };
+      for (const vo of valheimOps) {
+        const targetY =
+          vo.targetY ??
+          (vo.points.length > 0
+            ? evaluateSurfaceInto(vo.points[0]![0], vo.points[0]![1], _surfScratch, chunkSculpts, chunkZones, false).h
+            : 0);
+        for (let k = 0; k < vo.points.length; k++) {
+          const pt = vo.points[k]!;
+          applyValheimBrushToChunk({
+            chunk: gridSpec,
+            baseRowHeights: heights,
+            deltaRowHeights: deltaBuf,
+            mode: vo.mode,
+            wx: pt[0],
+            wz: pt[1],
+            radiusM: vo.r,
+            strength: vo.strength,
+            targetY,
+          });
+        }
+      }
+      for (const cr of craterOps) {
+        applyCraterToChunk({
+          chunk: gridSpec,
+          deltaRowHeights: deltaBuf,
+          scorchWeights: scorch,
+          wx: cr.x,
+          wz: cr.z,
+          radiusM: cr.r,
+          depthM: cr.depth,
+        });
+      }
+      for (let idx = 0; idx < total; idx++) {
+        heights[idx] += deltaBuf[idx]!;
+      }
+      syncChunkRapierColumnHeights(heights, null, chunkSegs, rapierHeights);
+      for (let i = 0; i < chunkVerts; i++) {
+        const pRow = (i + 1) * padStride;
+        const vRow = i * chunkVerts;
+        for (let j = 0; j < chunkVerts; j++) {
+          paddedH[pRow + j + 1] = heights[vRow + j]!;
         }
       }
     }
@@ -1838,6 +2100,7 @@ export function buildKolmogorovWorld(
       normals,
       roadMask,
       biomeData,
+      scorch,
     };
 
     if (cacheKey) {
@@ -1971,11 +2234,60 @@ export function buildKolmogorovWorld(
     });
   }
 
+  const river: IslandRiverSpline | null =
+    mode === "island" ? getIslandAlpineRiver(seedInt, LAKE_WATER_LEVEL) : null;
+
+  const cliffs: CliffOutcropInstance[] = options?.onlyChunks
+    ? []
+    : mode === "island"
+      ? generateWorldCliffOutcrops({
+          seedInt,
+          isHighway: false,
+          minX: -2250,
+          maxX: 2250,
+          minZ: -2250,
+          maxZ: 2250,
+          gridStepM: 125,
+          maxOutcrops: 220,
+          sampleHeightAndRoad: (x, z) => {
+            evaluateSurfaceInto(x, z, _surfScratch);
+            return {
+              h: _surfScratch.h,
+              roadMask: _surfScratch.roadMask,
+              desert: _surfScratch.desert,
+              snow: _surfScratch.snow,
+            };
+          },
+        })
+      : mode === "highway"
+        ? generateWorldCliffOutcrops({
+            seedInt,
+            isHighway: true,
+            minX: -620,
+            maxX: 620,
+            minZ: (activeChunkZ - 1) * CHUNK_SIZE + 20,
+            maxZ: (activeChunkZ + 4) * CHUNK_SIZE - 20,
+            gridStepM: 76,
+            maxOutcrops: 110,
+            sampleHeightAndRoad: (x, z) => {
+              evaluateSurfaceInto(x, z, _surfScratch);
+              return {
+                h: _surfScratch.h,
+                roadMask: _surfScratch.roadMask,
+                desert: _surfScratch.desert,
+                snow: _surfScratch.snow,
+              };
+            },
+          })
+        : [];
+
   return {
     chunks,
     worldSpanX,
     worldSpanZ,
     inlandWaters,
+    river,
+    cliffs,
     road: primaryRoad,
     roadSamples: visibleBranches[0]?.samples ?? [],
     secondaryRoadSamples: mode === "c12" ? visibleBranches[1]?.samples ?? [] : [],
@@ -1990,10 +2302,15 @@ export function buildKolmogorovWorld(
     boatSpawn,
     spawnPoint,
     zones,
+    c12Pieces: visibleC12Pieces,
     c12Batches: instanceBatches(visibleC12Pieces),
     trees: [],
     boulders: [],
     sampleSeabedOrGround: (x, z) => evaluateSurfaceInto(x, z, _surfScratch).h,
+    evaluateMacroHorizonHeight: (x, z) =>
+      mode === "highway"
+        ? evaluateForeverMacroHorizonFast(bank, x, z)
+        : evaluateSurfaceInto(x, z, _surfScratch).h,
   };
 }
 

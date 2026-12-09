@@ -1,9 +1,27 @@
+import type { PieceKind, PiecePoseJSON, SettlementTier } from "@khr3/c12";
+
 export type MapTopology = "island" | "highway" | "racetrack" | "c12" | "planet";
 export type ZoneCode = "C12" | "KHR3-C12" | "KHR3" | "SHAFT" | "BUNKER";
+export type ValheimBrushMode = "raise" | "lower" | "flatten" | "smooth";
 
 export type MapOp =
   | { id: string; t: "sculpt"; x: number; z: number; r: number; d: number }
+  | {
+      id: string;
+      t: "valheim_stroke";
+      mode: ValheimBrushMode;
+      points: Array<[number, number]>;
+      r: number;
+      strength: number;
+      targetY?: number;
+    }
   | { id: string; t: "road"; i: number; x: number; z: number }
+  | {
+      id: string;
+      t: "spline_spur";
+      points: Array<[number, number, number]>;
+      halfWidth: number;
+    }
   | {
       id: string;
       t: "zone";
@@ -16,6 +34,29 @@ export type MapOp =
       w?: number;
       dCells?: number;
       storeys?: number;
+    }
+  | {
+      id: string;
+      t: "c12_tier";
+      tier: SettlementTier;
+      x: number;
+      z: number;
+      yawStep: number;
+    }
+  | {
+      id: string;
+      t: "c12_piece";
+      pieceId: string;
+      kind: PieceKind;
+      pose: PiecePoseJSON;
+    }
+  | {
+      id: string;
+      t: "crater";
+      x: number;
+      z: number;
+      r: number;
+      depth: number;
     }
   | { id: string; t: "undo"; targetOpId: string }
   | { id: string; t: "reset"; seed: string; mode: MapTopology };

@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import {
-  CHUNK_SIZE,
   LAKE_WATER_LEVEL,
   OASIS_WATER_LEVEL,
   WATER_LEVEL,
@@ -75,12 +74,13 @@ export function clampCameraOutsidePlanetoids(
 }
 
 /**
- * Enforces ground, water, and world-bounds invariants on editor `OrbitControls`
- * so right-click panning and low-angle orbiting can never push the camera or pivot underground.
+ * Enforces ground, water, and planetoid floor clearance on editor `OrbitControls`
+ * WITHOUT caging horizontal `X/Z` panning or vertical zoom altitude (`maxTargetY` / `maxX` / `maxZSpan` removed).
+ * Users can zoom out to orbital altitude (`90,000 m`) and pan freely along Forever Road indefinitely.
  */
 export function clampOrbitCameraAndTarget(
   mode: MapTopology,
-  activeChunkZ: number,
+  _activeChunkZ: number,
   camPos: THREE.Vector3,
   target: THREE.Vector3,
   sampleGround: (x: number, z: number) => number,
@@ -94,44 +94,20 @@ export function clampOrbitCameraAndTarget(
 
   let changed = false;
 
-  // 1. Keep orbit target within generous world bounds so panning never gets lost in void
-  const maxX = mode === "island" ? 4200 : mode === "highway" ? 1600 : 1800;
-  const centerZ = mode === "highway" ? activeChunkZ * CHUNK_SIZE + 160 : 0;
-  const maxZSpan = mode === "island" ? 4200 : mode === "highway" ? 2200 : 1800;
-
-  const clampedTX = Math.max(-maxX, Math.min(maxX, target.x));
-  const clampedTZ = Math.max(centerZ - maxZSpan, Math.min(centerZ + maxZSpan, target.z));
-  if (clampedTX !== target.x || clampedTZ !== target.z) {
-    const dx = clampedTX - target.x;
-    const dz = clampedTZ - target.z;
-    target.x = clampedTX;
-    target.z = clampedTZ;
-    camPos.x += dx;
-    camPos.z += dz;
-    changed = true;
-  }
-
-  // 2. Never allow right-click pan to push orbit target underground or underwater
+  // 1. Never allow panning to push the orbit pivot underground or underwater
   const minTargetY = evaluateSafePlanarCameraFloor(mode, target.x, target.z, sampleGround, 0.55);
-  const maxTargetY = mode === "island" ? 950 : 480;
   if (target.y < minTargetY) {
     const lift = minTargetY - target.y;
     target.y = minTargetY;
     camPos.y += lift;
     changed = true;
-  } else if (target.y > maxTargetY) {
-    const drop = target.y - maxTargetY;
-    target.y = maxTargetY;
-    camPos.y -= drop;
-    changed = true;
   }
 
-  // 3. Keep camera strictly above terrain & water at camera XY AND along grazing sightlines
+  // 2. Keep camera strictly above terrain & water at camera XY and along grazing low-angle sightlines
   const floorCam = evaluateSafePlanarCameraFloor(mode, camPos.x, camPos.z, sampleGround, 2.4);
   const midX = target.x + (camPos.x - target.x) * 0.72;
   const midZ = target.z + (camPos.z - target.z) * 0.72;
   const floorMid = evaluateSafePlanarCameraFloor(mode, midX, midZ, sampleGround, 1.8);
-  // Required Y at camPos so the ray at t=0.72 clears floorMid: target.y + 0.72*(camY - target.y) >= floorMid
   const reqFromMid = target.y + (floorMid - target.y) / 0.72;
   const minCamY = Math.max(floorCam, reqFromMid);
 
