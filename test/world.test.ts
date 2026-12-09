@@ -4,11 +4,12 @@ import path from "node:path";
 import test from "node:test";
 import * as THREE from "three";
 import { createWorld } from "koota";
-import { assertSceneIdentityWorldScale } from "@khr3/core";
+import { assertSceneIdentityWorldScale, parseGlbJson } from "@khr3/core";
 import { transposeHeightfield } from "@khr3/roads";
 import { latticePose, type PlacedPiece } from "@khr3/c12";
 import {
   CITY_PRESET_ORDER,
+  CURATED_PUBLIC_GLB_CATALOG,
   ISLAND_DIAMETER,
   MATH_CAR_SPECS,
   RCI_CELL_METRES,
@@ -35,6 +36,7 @@ import {
   evaluateTectonicMassifRelief,
   evaluateTrochoidalWave,
   evaluateWildLand,
+  exportWorldToKhrGlb,
   generateIslandRingNodes2D,
   generateProceduralCity,
   generateWorldCliffOutcrops,
@@ -48,7 +50,9 @@ import {
   snapRciZoneBoxToC12,
   snapRoadTangentToC12Yaw,
   solveC12StructuralCollapse,
+  solveRciCraterDestruction,
   transposeHeightfieldForRapier,
+  type SplitGrammarKind,
 } from "../src/index";
 
 test("KHR-GT380 analytical coupe, speedboat, and explorer suit satisfy [1, 1, 1] SI scale and articulated KHR bodies", () => {
@@ -785,4 +789,294 @@ test("Split-Grammar modular buildings, Cities-as-Functions across all 5 presets,
     `User city_fn stamp must grade a dead-flat C12 terrace (<0.08m delta), got center=${padCenterY} vs offset=${padOffsetY}`,
   );
 });
+
+test("Forever Road 2D (activeChunkX, activeChunkZ) streaming covers lateral desert coordinates with seamless chunk boundaries", () => {
+  const far2D = buildKolmogorovWorld("K7M9P2QR", "highway", [], -35, undefined, {
+    activeChunkX: 12,
+  });
+  assert.equal(far2D.chunks.length, 20, "Active Forever Road window must stream a 4x5 = 20 chunk physics grid");
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const chunkMap = new Map<string, (typeof far2D.chunks)[number]>();
+
+  for (const ch of far2D.chunks) {
+    chunkMap.set(`${ch.cx},${ch.cz}`, ch);
+    minX = Math.min(minX, ch.centerX - ch.size * 0.5);
+    maxX = Math.max(maxX, ch.centerX + ch.size * 0.5);
+    minZ = Math.min(minZ, ch.centerZ - ch.size * 0.5);
+    maxZ = Math.max(maxZ, ch.centerZ + ch.size * 0.5);
+  }
+
+  // activeChunkX=12 => cx in [10..13] => x in [3200..4480], enclosing [3520..4480]
+  assert.ok(minX <= 3520 && maxX >= 4480, `Expected streamed X range enclosing [3520, 4480], got [${minX}, ${maxX}]`);
+  // activeChunkZ=-35 => cz in [-36..-32] => z in [-11520..-9920]
+  assert.equal(minZ, -36 * 320);
+  assert.equal(maxZ, -31 * 320);
+
+  let maxSeamDelta = 0;
+  for (let cz = -36; cz <= -32; cz++) {
+    for (let cx = 10; cx <= 13; cx++) {
+      const cur = chunkMap.get(`${cx},${cz}`);
+      assert.ok(cur, `Missing streamed chunk ${cx},${cz}`);
+      const verts = cur.segments + 1;
+
+      const east = chunkMap.get(`${cx + 1},${cz}`);
+      if (east) {
+        for (let r = 0; r < verts; r++) {
+          const hEastEdge = cur.heights[r * verts + (verts - 1)]!;
+          const hWestEdge = east.heights[r * verts + 0]!;
+          maxSeamDelta = Math.max(maxSeamDelta, Math.abs(hEastEdge - hWestEdge));
+        }
+      }
+
+      const south = chunkMap.get(`${cx},${cz + 1}`);
+      if (south) {
+        for (let c = 0; c < verts; c++) {
+          const hSouthEdge = cur.heights[(verts - 1) * verts + c]!;
+          const hNorthEdge = south.heights[0 * verts + c]!;
+          maxSeamDelta = Math.max(maxSeamDelta, Math.abs(hSouthEdge - hNorthEdge));
+        }
+      }
+    }
+  }
+  assert.ok(
+    maxSeamDelta < 1e-4,
+    `Adjacent streamed Forever Road chunks at (12, -35) must be C0 airtight (<1e-4m), got maxDelta=${maxSeamDelta}`,
+  );
+});
+
+test("Forever Road city lot-pad embankments blend smoothly into natural desert slopes without sharp trench walls", () => {
+  const hw = buildKolmogorovWorld("K7M9P2QR", "highway", [], 0);
+  const sector0Lots = hw.rciNetwork.lotOverlays.filter((ov) => ov.zoneId.startsWith("forever-city-0-"));
+  assert.ok(sector0Lots.length > 0, "Expected forever-city-0-* roadside oasis/city lots in sector 0");
+
+  let maxEmbankmentCellSlope = 0;
+  let checkedCells = 0;
+  for (const ch of hw.chunks) {
+    const stepM = ch.size / ch.segments;
+    const verts = ch.segments + 1;
+    const originX = ch.centerX - ch.size * 0.5;
+    const originZ = ch.centerZ - ch.size * 0.5;
+    for (let r = 0; r < ch.segments; r++) {
+      for (let c = 0; c < ch.segments; c++) {
+        const wx = originX + c * stepM;
+        const wz = originZ + r * stepM;
+        let nearCityPad = false;
+        for (const ov of sector0Lots) {
+          if (Math.hypot(wx - ov.x, wz - ov.z) <= 72) {
+            nearCityPad = true;
+            break;
+          }
+        }
+        if (!nearCityPad) continue;
+
+        checkedCells++;
+        const h00 = ch.heights[r * verts + c]!;
+        const h10 = ch.heights[r * verts + (c + 1)]!;
+        const h01 = ch.heights[(r + 1) * verts + c]!;
+        const slopeX = Math.abs(h10 - h00) / stepM;
+        const slopeZ = Math.abs(h01 - h00) / stepM;
+        maxEmbankmentCellSlope = Math.max(maxEmbankmentCellSlope, slopeX, slopeZ);
+      }
+    }
+  }
+
+  assert.ok(checkedCells > 100, `Expected >100 embankment terrain cells around forever-city-0-*, checked ${checkedCells}`);
+  assert.ok(
+    maxEmbankmentCellSlope <= 0.55,
+    `Expected smooth graded embankment around forever-city-0-* pads (cell slope <= 0.55), got ${maxEmbankmentCellSlope}`,
+  );
+});
+
+test("Split-Grammar multi-storey .glb buildings collapse completely under Koota crater blasts and clip ground-slab colliders", () => {
+  const city = generateProceduralCity({
+    id: "crater-collapse-city",
+    seedInt: 4242,
+    preset: "metropolis",
+    cx: 0,
+    cz: 0,
+    yawStep: 0,
+    groundY: 8.0,
+  });
+
+  // Pick a multi-storey building (one with upper-storey instances > groundY + 4m)
+  const highStoreyInst = city.network.instances.find(
+    (inst) => inst.buildingId && inst.y > 8.0 + 5.5,
+  );
+  assert.ok(highStoreyInst && highStoreyInst.buildingId, "Expected multi-storey Split-Grammar building with buildingId");
+  const targetBldId = highStoreyInst.buildingId;
+
+  const targetLot = city.network.lotOverlays.find((ov) => ov.buildingId === targetBldId) ?? {
+    x: highStoreyInst.x,
+    z: highStoreyInst.z,
+  };
+
+  const result = solveRciCraterDestruction(city.network, [
+    { x: targetLot.x, z: targetLot.z, r: 16.0, depth: 6.0 },
+  ]);
+
+  assert.ok(
+    result.collapsedFragments.length > 0,
+    "Cratering a Split-Grammar multi-storey building must emit dynamic debris fragments",
+  );
+  assert.equal(
+    result.surviving.instances.filter((i) => i.buildingId === targetBldId).length,
+    0,
+    "Zero upper-storey .glb instances of a cratered buildingId may remain floating in mid-air",
+  );
+  assert.equal(
+    result.surviving.colliders.filter((c) => c.buildingId === targetBldId).length,
+    0,
+    "Zero fixed wall/roof colliders of a cratered buildingId may remain blocking the crater",
+  );
+
+  // Also ensure no continuous ground-slab collider spans across the blast center (targetLot.x, targetLot.z)
+  for (const col of result.surviving.colliders) {
+    if (!col.isGroundSlab) continue;
+    const c = Math.cos(col.rotY);
+    const s = Math.sin(col.rotY);
+    const dx = targetLot.x - col.x;
+    const dz = targetLot.z - col.z;
+    const lx = Math.abs(dx * c - dz * s);
+    const lz = Math.abs(dx * s + dz * c);
+    assert.ok(
+      !(lx < col.hx - 0.1 && lz < col.hz - 0.1),
+      "Continuous avenue ground-slab colliders must be interval-clipped open over Koota crater centers",
+    );
+  }
+});
+
+test("exportWorldToKhrGlb exports biome terrain, spline roads, @khr3/c12 batches, and Split-Grammar .glb city buildings + colliders", async () => {
+  const builtC12 = buildKolmogorovWorld("K7M9P2QR", "c12", [], 0);
+  const glbBuf = await exportWorldToKhrGlb({
+    seed: "K7M9P2QR",
+    mode: "c12",
+    built: builtC12,
+  });
+
+  assert.ok(glbBuf.byteLength > 20_000, `Expected substantial binary GLB payload, got ${glbBuf.byteLength} bytes`);
+  const dv = new DataView(glbBuf);
+  assert.equal(dv.getUint32(0, true), 0x46546c67, "Exported buffer must start with glTF binary magic");
+
+  const parsed = parseGlbJson(glbBuf) as {
+    nodes?: Array<{ name?: string }>;
+    meshes?: unknown[];
+  };
+  const nodeNames = (parsed.nodes ?? []).map((n) => n.name ?? "");
+
+  assert.ok(nodeNames.some((n) => n.startsWith("TerrainChunk_")), "Exported GLB must contain TerrainChunk_* meshes");
+  assert.ok(nodeNames.includes("RoadSplineRibbon"), "Exported GLB must contain RoadSplineRibbon");
+  assert.ok(nodeNames.some((n) => n.startsWith("C12Batch_")), "Exported GLB must contain @khr3/c12 C12Batch_* meshes");
+  assert.ok(nodeNames.some((n) => n.startsWith("CityAsset_")), "Exported GLB must contain Split-Grammar CityAsset_* meshes");
+  assert.ok(nodeNames.some((n) => n.startsWith("CityCollider_")), "Exported GLB must contain CityCollider_* implicit box colliders");
+});
+
+test("compileSplitGrammarBuilding creates hollow walkable ground-floor starter interiors with unobstructed front doorways", () => {
+  const pointHitsCollider = (
+    px: number,
+    py: number,
+    pz: number,
+    col: { x: number; y: number; z: number; rotY: number; hx: number; hy: number; hz: number },
+  ): boolean => {
+    if (Math.abs(py - col.y) > col.hy) return false;
+    const c = Math.cos(col.rotY);
+    const s = Math.sin(col.rotY);
+    const dx = px - col.x;
+    const dz = pz - col.z;
+    const lx = Math.abs(dx * c - dz * s);
+    const lz = Math.abs(dx * s + dz * c);
+    return lx <= col.hx && lz <= col.hz;
+  };
+
+  const kinds: SplitGrammarKind[] = [
+    "modular_rambler",
+    "curtain_tower",
+    "office_highrise",
+    "apartment_midrise",
+    "grand_hotel",
+    "gas_diner_oasis",
+    "retail_row",
+  ];
+
+  for (const kind of kinds) {
+    const bld = compileSplitGrammarBuilding({
+      kind,
+      seedInt: 777,
+      x: 0,
+      y: 6.4,
+      z: 0,
+      rotY: 0,
+      widthCells: 4,
+      depthCells: 4,
+      storeys: kind === "modular_rambler" || kind === "gas_diner_oasis" ? 1 : 3,
+      zoneId: `walkable-${kind}`,
+    });
+
+    const wallCols = bld.colliders.filter((c) => !c.isGroundSlab);
+    assert.ok(
+      wallCols.length >= 4,
+      `Building kind "${kind}" must emit hollow perimeter wall/lintel colliders (>=4), got ${wallCols.length}`,
+    );
+
+    // 1. Interior center at player torso height (0, 6.4 + 1.1, 0) must be completely clear of solid colliders!
+    const centerBlocked = wallCols.some((col) => pointHitsCollider(0, 6.4 + 1.1, 0, col));
+    assert.equal(
+      centerBlocked,
+      false,
+      `Ground-floor interior center of "${kind}" must be walkable (not blocked by a solid AABB collider)`,
+    );
+
+    // 2. Front wall at z = +halfD (widthCells=4, depthCells=4 => halfD = 6.0m) must have an open doorway gap along x in [-4.5..+4.5]
+    let hasOpenFrontDoorway = false;
+    for (let sampleX = -4.5; sampleX <= 4.5; sampleX += 0.25) {
+      const blockedAtThreshold = wallCols.some((col) =>
+        pointHitsCollider(sampleX, 6.4 + 1.1, 6.0, col),
+      );
+      if (!blockedAtThreshold) {
+        hasOpenFrontDoorway = true;
+        break;
+      }
+    }
+    assert.equal(
+      hasOpenFrontDoorway,
+      true,
+      `Front facade of "${kind}" must include an open walkable doorway clearance at player height`,
+    );
+  }
+});
+
+test("curated public/assets/glb catalog audit references >= 250 distinct SI .glb assets with 100% on-disk integrity", () => {
+  const glbDir = path.resolve(process.cwd(), "public/assets/glb");
+  const totalHostedGlbs = fs.readdirSync(glbDir).filter((f) => f.endsWith(".glb")).length;
+  assert.ok(totalHostedGlbs >= 3000, `Expected >= 3000 hosted .glb files in public/assets/glb, found ${totalHostedGlbs}`);
+
+  const sourceFiles = [
+    "src/core/cityGenerator.ts",
+    "src/core/rciZoning.ts",
+    "src/core/kolmoSilos.ts",
+  ];
+  const referencedStems = new Set<string>(CURATED_PUBLIC_GLB_CATALOG.map((e) => e.fileName));
+  const glbRegex = /["']([A-Za-z0-9_-]+\.glb)["']/g;
+
+  for (const rel of sourceFiles) {
+    const srcText = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+    for (const match of srcText.matchAll(glbRegex)) {
+      if (match[1]) referencedStems.add(match[1]);
+    }
+  }
+
+  assert.ok(
+    referencedStems.size >= 250,
+    `Expected >= 250 distinct .glb stems wired across procedural cities, RCI zones, interiors, and silos; found ${referencedStems.size}`,
+  );
+
+  for (const asset of referencedStems) {
+    const full = path.join(glbDir, asset);
+    assert.ok(fs.existsSync(full), `Referenced .glb asset "${asset}" is missing from public/assets/glb/`);
+  }
+});
+
 

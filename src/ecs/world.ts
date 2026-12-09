@@ -41,10 +41,15 @@ export const WorldImpulseTrait = trait({
   createdAt: 0,
 });
 
-/** Koota ECS trait tracking detached `@khr3/c12` dynamic structural debris fragments */
+/** Koota ECS trait tracking detached `@khr3/c12` and `.glb` dynamic structural debris fragments */
 export const DebrisFragmentTrait = trait({
   id: "",
   kind: "Wall" as string,
+  glbFile: "",
+  hx: 0,
+  hy: 0,
+  hz: 0,
+  color: "",
   x: 0,
   y: 0,
   z: 0,
@@ -265,18 +270,24 @@ export interface EditorState {
   reticleAimEnabled: boolean;
   ops: MapOp[];
   seenOpIds: Record<string, true>;
+  activeChunkX: number;
   activeChunkZ: number;
+  /** True `NOFOG` (zero distance fog out to geometry edge) vs optional horizon rim blend. */
+  strictNoFog: boolean;
   peerCount: number;
   wsConnected: boolean;
   hudCollapsed: boolean;
   colliderVersion: number;
   exportGlbNonce: number;
+  liveDebrisActive: boolean;
   netSendOp: ((op: MapOp) => void) | null;
 
   setNetSendOp: (fn: ((op: MapOp) => void) | null) => void;
   setPeerCount: (n: number) => void;
   setWsConnected: (connected: boolean) => void;
   toggleHudCollapsed: () => void;
+  setStrictNoFog: (strictNoFog: boolean) => void;
+  setLiveDebrisActive: (active: boolean) => void;
   setTool: (tool: EditorTool) => void;
   setSculptMode: (mode: ValheimBrushMode) => void;
   setC12BuildMode: (mode: C12AuthorMode) => void;
@@ -309,6 +320,7 @@ export interface EditorState {
   rerollSeed: () => void;
   setMode: (mode: MapTopology, broadcast?: boolean) => void;
   setActiveChunkZ: (cz: number) => void;
+  setActiveChunkXZ: (cx: number, cz: number) => void;
   pushOp: (op: MapOp, fromNetwork?: boolean) => void;
   undoLastOp: () => void;
   applySnapshot: (seed: string, mode: MapTopology, ops: MapOp[]) => void;
@@ -352,18 +364,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   reticleAimEnabled: detectCoarsePointer(),
   ops: [],
   seenOpIds: {},
+  activeChunkX: 0,
   activeChunkZ: 0,
+  strictNoFog: true,
   peerCount: 1,
   wsConnected: false,
   hudCollapsed: false,
   colliderVersion: 0,
   exportGlbNonce: 0,
+  liveDebrisActive: false,
   netSendOp: null,
 
   setNetSendOp: (fn) => set({ netSendOp: fn }),
   setPeerCount: (peerCount) => set({ peerCount }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   toggleHudCollapsed: () => set((s) => ({ hudCollapsed: !s.hudCollapsed })),
+  setStrictNoFog: (strictNoFog) => set({ strictNoFog }),
+  setLiveDebrisActive: (liveDebrisActive) =>
+    set((s) => (s.liveDebrisActive === liveDebrisActive ? s : { liveDebrisActive })),
   setTool: (tool) => set({ tool }),
   setSculptMode: (sculptMode) => set({ sculptMode, tool: "sculpt" }),
   setC12BuildMode: (c12BuildMode) => set({ c12BuildMode, tool: "c12" }),
@@ -545,8 +563,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       seed: clean,
       ops: [],
       seenOpIds: { [resetOp.id]: true },
+      activeChunkX: 0,
       activeChunkZ: 0,
       spurPointCount: 0,
+      liveDebrisActive: false,
       colliderVersion: s.colliderVersion + 1,
     }));
     if (broadcast && clean.length === 8) get().netSendOp?.(resetOp);
@@ -576,8 +596,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         activeSilo: dropBoat ? "garage" : s.activeSilo,
         ops: [],
         seenOpIds: { [resetOp.id]: true },
+        activeChunkX: 0,
         activeChunkZ: 0,
         spurPointCount: 0,
+        liveDebrisActive: false,
         colliderVersion: s.colliderVersion + 1,
       };
     });
@@ -586,6 +608,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setActiveChunkZ: (cz) =>
     set((s) => (s.activeChunkZ === cz ? s : { activeChunkZ: cz })),
+
+  setActiveChunkXZ: (cx, cz) =>
+    set((s) =>
+      s.activeChunkX === cx && s.activeChunkZ === cz
+        ? s
+        : { activeChunkX: cx, activeChunkZ: cz },
+    ),
 
   pushOp: (op, fromNetwork = false) => {
     if (get().seenOpIds[op.id]) return;
@@ -597,8 +626,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         mode: op.mode,
         ops: [],
         seenOpIds: { [op.id]: true },
+        activeChunkX: 0,
         activeChunkZ: 0,
         spurPointCount: 0,
+        liveDebrisActive: false,
         colliderVersion: s.colliderVersion + 1,
       }));
       if (!fromNetwork) get().netSendOp?.(op);
@@ -610,6 +641,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set((s) => ({
         ops: s.ops.filter((item) => item.id !== op.targetOpId),
         seenOpIds: { ...s.seenOpIds, [op.id]: true },
+        liveDebrisActive: false,
         colliderVersion: s.colliderVersion + 1,
       }));
       if (!fromNetwork) get().netSendOp?.(op);
@@ -663,7 +695,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       mode,
       ops,
       seenOpIds: seen,
+      activeChunkX: 0,
       activeChunkZ: 0,
+      liveDebrisActive: false,
       colliderVersion: s.colliderVersion + 1,
     }));
   },

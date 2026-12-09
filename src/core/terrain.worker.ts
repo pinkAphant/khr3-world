@@ -6,6 +6,7 @@ export interface TerrainWorkerRequest {
   seed: string;
   mode: MapTopology;
   ops: MapOp[];
+  activeChunkX?: number;
   activeChunkZ: number;
   chunkCoords: Array<[number, number]>;
 }
@@ -24,8 +25,9 @@ const workerScope = self as unknown as {
 };
 
 workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
-  const { reqId, seed, mode, ops, activeChunkZ, chunkCoords } = ev.data;
+  const { reqId, seed, mode, ops, activeChunkX = 0, activeChunkZ, chunkCoords } = ev.data;
   const built = buildKolmogorovWorld(seed, mode, ops, activeChunkZ, undefined, {
+    activeChunkX,
     onlyChunks: chunkCoords,
   });
 

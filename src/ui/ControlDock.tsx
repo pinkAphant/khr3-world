@@ -306,6 +306,7 @@ export function ControlDock() {
   const c12Yaw = useEditorStore((s) => s.c12Yaw);
   const spurPointCount = useEditorStore((s) => s.spurPointCount);
   const reticleAimEnabled = useEditorStore((s) => s.reticleAimEnabled);
+  const strictNoFog = useEditorStore((s) => s.strictNoFog);
   const opsCount = useEditorStore((s) => s.ops.length);
   const peerCount = useEditorStore((s) => s.peerCount);
   const wsConnected = useEditorStore((s) => s.wsConnected);
@@ -321,6 +322,7 @@ export function ControlDock() {
   const setC12Tier = useEditorStore((s) => s.setC12Tier);
   const setC12PieceKind = useEditorStore((s) => s.setC12PieceKind);
   const setReticleAimEnabled = useEditorStore((s) => s.setReticleAimEnabled);
+  const setStrictNoFog = useEditorStore((s) => s.setStrictNoFog);
   const setDriveMode = useEditorStore((s) => s.setDriveMode);
   const setPilotedCraft = useEditorStore((s) => s.setPilotedCraft);
   const setGarageSetupId = useEditorStore((s) => s.setGarageSetupId);
@@ -1682,6 +1684,22 @@ export function ControlDock() {
               }`}
             >
               Aim
+            </button>
+          )}
+
+          {!isPlanet && (
+            <button
+              type="button"
+              onClick={() => setStrictNoFog(!strictNoFog)}
+              aria-pressed={strictNoFog}
+              title={strictNoFog ? "Strict NOFOG active (0..420 km zero fog)" : "Horizon Rim Blend active (115..340 km)"}
+              className={`px-1.5 py-0.5 border rounded-none whitespace-nowrap shrink-0 ${
+                strictNoFog
+                  ? "bg-[#1e293b] text-emerald-300 border-emerald-400/70"
+                  : "bg-[#141922] text-slate-400 border-[#28313d] hover:text-white"
+              }`}
+            >
+              {strictNoFog ? "NOFOG" : "Rim"}
             </button>
           )}
 

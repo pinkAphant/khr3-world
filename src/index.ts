@@ -56,10 +56,13 @@ export {
   applyCraterToChunk,
   syncChunkRapierColumnHeights,
   solveC12StructuralCollapse,
+  solveRciCraterDestruction,
   type CraterSample,
   type ChunkGridSpec,
   type CollapsedDebrisPiece,
   type C12CollapseResult,
+  type RciDebrisFragment,
+  type RciCraterDestructionResult,
 } from "./core/destruction";
 
 export {
@@ -264,6 +267,12 @@ export {
   type CityFunctionSpec,
   type GeneratedCityResult,
 } from "./core/cityGenerator";
+
+export {
+  buildWorldExportScene,
+  exportWorldToKhrGlb,
+  type WorldExportSceneBuilt,
+} from "./scene/GlbWorldExporter";
 
 export type {
   MapTopology,

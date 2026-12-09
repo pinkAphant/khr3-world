@@ -36,12 +36,14 @@ const IS_SOFTWARE_GL = detectSoftwareGl();
 /** Yields post-draw WebGLSync compositor breathing room on software-WebGL while keeping play mode live */
 function SoftwareFramePacer() {
   const tool = useEditorStore((s) => s.tool);
+  const liveDebrisActive = useEditorStore((s) => s.liveDebrisActive);
   const gl = useThree((s) => s.gl);
   const invalidate = useThree((s) => s.invalidate);
   const advance = useThree((s) => s.advance);
+  const shouldPace = tool === "play" || liveDebrisActive;
 
   useEffect(() => {
-    if (tool !== "play") {
+    if (!shouldPace) {
       invalidate();
       return;
     }
@@ -86,7 +88,7 @@ function SoftwareFramePacer() {
         activeSync = null;
       }
     };
-  }, [tool, gl, invalidate, advance]);
+  }, [shouldPace, gl, invalidate, advance]);
 
   return null;
 }
@@ -212,6 +214,7 @@ function EditorCameraGuard({
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
+  const activeChunkX = useEditorStore((s) => s.activeChunkX);
   const activeChunkZ = useEditorStore((s) => s.activeChunkZ);
   const { camera, invalidate } = useThree();
 
@@ -239,9 +242,10 @@ function EditorCameraGuard({
       const st = useEditorStore.getState();
 
       if (st.mode === "highway" && st.tool !== "play") {
+        const targetCx = Math.round(ctrl.target.x / CHUNK_SIZE);
         const targetCz = Math.floor(ctrl.target.z / CHUNK_SIZE);
-        if (targetCz !== st.activeChunkZ) {
-          st.setActiveChunkZ(targetCz);
+        if (targetCx !== st.activeChunkX || targetCz !== st.activeChunkZ) {
+          st.setActiveChunkXZ(targetCx, targetCz);
         }
       }
 
@@ -267,7 +271,7 @@ function EditorCameraGuard({
     return () => {
       ctrl.removeEventListener("change", onChange);
     };
-  }, [orbitRef, floorSamplerRef, mode, tool, activeChunkZ, planetSpecs, camera, invalidate]);
+  }, [orbitRef, floorSamplerRef, mode, tool, activeChunkX, activeChunkZ, planetSpecs, camera, invalidate]);
 
   useFrame((state) => {
     const ctrl = orbitRef.current;
@@ -275,9 +279,10 @@ function EditorCameraGuard({
     if (!ctrl || st.tool === "play") return;
 
     if (st.mode === "highway") {
+      const targetCx = Math.round(ctrl.target.x / CHUNK_SIZE);
       const targetCz = Math.floor(ctrl.target.z / CHUNK_SIZE);
-      if (targetCz !== st.activeChunkZ) {
-        st.setActiveChunkZ(targetCz);
+      if (targetCx !== st.activeChunkX || targetCz !== st.activeChunkZ) {
+        st.setActiveChunkXZ(targetCx, targetCz);
       }
     }
 
@@ -442,6 +447,7 @@ export function App() {
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const tool = useEditorStore((s) => s.tool);
+  const liveDebrisActive = useEditorStore((s) => s.liveDebrisActive);
   const activeSilo = useEditorStore((s) => s.activeSilo);
   const pilotedCraftId = useEditorStore((s) => s.pilotedCraftId);
   const reticleAimEnabled = useEditorStore((s) => s.reticleAimEnabled);
@@ -535,7 +541,13 @@ export function App() {
         onDrop={handleDropGlb}
       >
         <Canvas
-          frameloop={IS_SOFTWARE_GL ? (tool === "play" ? "never" : "demand") : "always"}
+          frameloop={
+            IS_SOFTWARE_GL
+              ? tool === "play" || liveDebrisActive
+                ? "never"
+                : "demand"
+              : "always"
+          }
           shadows={!IS_SOFTWARE_GL}
           dpr={IS_SOFTWARE_GL ? 1 : [1, 2]}
           gl={{

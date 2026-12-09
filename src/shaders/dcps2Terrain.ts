@@ -770,6 +770,7 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
       uFogColor: { value: new THREE.Color("#c2def6") },
       uFogNear: { value: 7200.0 },
       uFogFar: { value: 15200.0 },
+      uStrictNoFog: { value: 1.0 },
       uBrushPos: { value: new THREE.Vector3(0, -9999, 0) },
       uBrushRadius: { value: 24.0 },
       uBrushActive: { value: 0.0 },
@@ -808,6 +809,7 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uStrictNoFog;
       uniform vec3 uBrushPos;
       uniform float uBrushRadius;
       uniform float uBrushActive;
@@ -997,8 +999,8 @@ export function createFlatTerrainMaterial(splats?: TerrainSplatTextures): THREE.
         lit = lit / (vec3(1.0) + max(vec3(0.0), lit - vec3(0.75)) * 0.55);
         lit = kolmoQuantizeRgb555(lit, gl_FragCoord.xy);
 
-        // Planetary outer-rim continuity (>115 km only; 0..115 km remains 100% pure NOFOG RGB555)
-        float farRim = smoothstep(uFogNear, uFogFar, camDist);
+        // Strict NOFOG law: when uStrictNoFog > 0.5 (default), zero distance fog is applied anywhere (0..420 km)
+        float farRim = (1.0 - step(0.5, uStrictNoFog)) * smoothstep(uFogNear, uFogFar, camDist);
         lit = mix(lit, uFogColor, farRim);
 
         // Interactive C12 lattice & sculpt brush overlays
@@ -1040,6 +1042,7 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
       uFogColor: { value: new THREE.Color("#c2def6") },
       uFogNear: { value: 3200.0 },
       uFogFar: { value: 11800.0 },
+      uStrictNoFog: { value: 1.0 },
     },
     vertexShader: /* glsl */ `
       attribute float aSeabedY;
@@ -1130,6 +1133,7 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uStrictNoFog;
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
@@ -1146,8 +1150,15 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         float camDist = length(cameraPosition - vWorldPos);
         vec3 r1 = noised2(vWorldPos.xz * 0.26 + vec2(uTime * 0.42, -uTime * 0.31));
 
-        // Crisp flat-lit geometric wave facets — zero capillary normal smoothing!
+        // Crisp flat-lit geometric wave facets near shore + macro wind-swell facets at orbital zoom
         vec3 N = kolmoGeometricFaceNormal(vWorldPos, vWaveNormal);
+        float macroBlend = smoothstep(1400.0, 8500.0, camDist);
+        if (macroBlend > 0.001) {
+          vec3 mSwell1 = noised2(vWorldPos.xz * 0.00042 + vec2(uTime * 0.012, -uTime * 0.009));
+          vec3 mSwell2 = noised2(vWorldPos.xz * 0.00165 - vec2(uTime * 0.018, uTime * 0.014));
+          vec2 swellSlope = (mSwell1.yz * 0.055 + mSwell2.yz * 0.032) * macroBlend;
+          N = normalize(vec3(N.x - swellSlope.x, N.y, N.z - swellSlope.y));
+        }
         vec3 V = normalize(cameraPosition - vWorldPos);
 
         vec3 sigma = vec3(0.32, 0.072, 0.028);
@@ -1198,8 +1209,17 @@ export function createOceanWaterMaterial(): THREE.ShaderMaterial {
         float alpha = clamp(1.0 - transmittance.g * 0.58 + fresnel * 0.44 + foam * 0.90, 0.38, 0.98);
         alpha *= smoothstep(0.0, 0.16, d + 0.04);
 
+        // Decorrelated screen + world-XZ interleaved gradient dither past 900m eliminates concentric 5-bit Fresnel rings at 90 km orbital zoom
+        float macroDitherFade = smoothstep(900.0, 4200.0, camDist);
+        if (macroDitherFade > 0.001) {
+          float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + floor(vWorldPos.xz * 0.013), vec2(0.06711056, 0.00583715))));
+          float ign2 = fract(52.9829189 * fract(dot(gl_FragCoord.yx * 1.17 - floor(vWorldPos.zx * 0.007), vec2(0.06711056, 0.00583715))));
+          vec3 triDither = vec3((ign + ign2 - 1.0) * (0.92 / 31.0));
+          col = clamp(col + triDither * macroDitherFade, 0.0, 1.0);
+        }
+
         col = kolmoQuantizeRgb555(col, gl_FragCoord.xy);
-        float farRim = smoothstep(uFogNear, uFogFar, camDist);
+        float farRim = (1.0 - step(0.5, uStrictNoFog)) * smoothstep(uFogNear, uFogFar, camDist);
         col = mix(col, uFogColor, farRim);
         alpha = mix(alpha, 1.0, farRim);
         gl_FragColor = vec4(col, alpha);

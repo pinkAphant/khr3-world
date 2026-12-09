@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as THREE from "three";
 import { type ThreeEvent, useFrame, useThree } from "@react-three/fiber";
 import { CuboidCollider, RigidBody, useRapier, type RapierRigidBody } from "@react-three/rapier";
-import { acceleratedRaycast, MeshBVH } from "three-mesh-bvh";
-import { exportKhrGlb } from "@khr3/core";
+import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from "three-mesh-bvh";
 import {
   canPlaceWithIndex,
   createPlacementIndex,
@@ -23,7 +22,7 @@ import {
   type PiecePose,
   type Yaw,
 } from "@khr3/c12";
-import { maxGrade, roadFromPoints, seedFrom, type V3 } from "@khr3/roads";
+import { maxGrade, roadFromPoints, type V3 } from "@khr3/roads";
 import {
   createHeightfieldGeometry,
   patchHeightfieldGeometryRegion,
@@ -32,12 +31,11 @@ import {
   applyValheimBrushToChunk,
   evaluateCraterProfile,
   solveC12StructuralCollapse,
+  solveRciCraterDestruction,
 } from "../core/destruction";
 import {
-  buildRiverRibbonGeometry,
   createFacetedCliffOutcropGeometry,
   type CliffOutcropInstance,
-  type IslandRiverSpline,
 } from "../core/geologySplines";
 import {
   CITY_PRESET_LABELS,
@@ -46,14 +44,7 @@ import {
 import {
   buildKolmogorovWorld,
   buildRoadRibbonGeometry,
-  CHUNK_SIZE,
-  evaluateInfiniteHighwayX,
-  evaluateInfiniteHighwayY,
-  evaluateWildLand,
   ingestWorkerStreamedChunk,
-  sanitizeSeed,
-  WATER_LEVEL,
-  type InlandWaterBody,
   type TerrainChunkBuilt,
 } from "../core/kolmogorov";
 import {
@@ -76,15 +67,20 @@ import {
 import {
   createFlatTerrainMaterial,
   createGoreChevronTexture,
-  createInlandWaterMaterial,
   createOceanWaterMaterial,
   createRacetrackTexture,
-  createRiverWaterMaterial,
   createRoadTexture,
   createTerrainSplatTextures,
 } from "../shaders/dcps2Terrain";
+import { ForeverHorizonSkirt, InfiniteForeverRoadMacroRibbon } from "./ForeverHorizon";
+import { exportWorldToKhrGlb } from "./GlbWorldExporter";
 import { KhrHeightfield } from "./KhrHeightfield";
-import { RciZoneDragPreview, RciZoneRenderer } from "./RciZoneRenderer";
+import { AlpineRiverMesh, CameraConcentratedOcean, InlandWaterMesh } from "./OceanClipmap";
+import {
+  getCachedRciGlbTemplate,
+  RciZoneDragPreview,
+  RciZoneRenderer,
+} from "./RciZoneRenderer";
 import {
   getC12CyclotomicBasis,
   RCI_CELL_METRES,
@@ -98,7 +94,6 @@ import {
   createC12PieceGeometry,
   HighwaySplitSigns,
   RacetrackStartGantry,
-  ZoneStructure,
 } from "./ZoneStructures";
 
 const NOOP_RAYCAST = () => null;
@@ -181,15 +176,14 @@ function TerrainChunkMesh({
   }, [chunk, geometry, registerChunkHandle]);
 
   useEffect(() => {
-    const bvhHolder = geometry as unknown as { boundsTree?: MeshBVH };
-    if (raycastActive && !bvhHolder.boundsTree) {
-      bvhHolder.boundsTree = new MeshBVH(geometry);
+    if (raycastActive && !geometry.boundsTree) {
+      computeBoundsTree.call(geometry);
     }
   }, [raycastActive, geometry]);
 
   useEffect(() => {
     return () => {
-      (geometry as unknown as { boundsTree?: MeshBVH }).boundsTree = undefined;
+      disposeBoundsTree.call(geometry);
       geometry.dispose();
     };
   }, [geometry]);
@@ -218,205 +212,7 @@ function TerrainChunkMesh({
 }
 
 /**
- * Camera-Concentrated Grid-Snapped Concentric Radial Ocean Clipmap (`260 km` radius):
- * Places ~3 m inner wave facets right under the camera/shoreline and expands smoothly
- * out to a ±260,000 m NOFOG horizon, snapping XZ in quantized steps so wave facets never shimmer
- * and tracking orbital zoom/pan up to ±140 km so zero circular ocean disc border is ever visible.
- */
-function CameraConcentratedOcean({
-  seed,
-  mode,
-  material,
-}: {
-  seed: string;
-  mode: "island" | "racetrack" | "c12";
-  material: THREE.ShaderMaterial;
-}) {
-  const meshRef = useRef<THREE.Mesh>(null);
-  const lastCellRef = useRef<{ ix: number; iz: number; key: string }>({
-    ix: 999999,
-    iz: 999999,
-    key: "",
-  });
-
-  const seedInt = useMemo(() => seedFrom(sanitizeSeed(seed) || "K7M9P2QR"), [seed]);
-
-  const { geometry, localXZ } = useMemo(() => {
-    const rings = 128;
-    const sectors = 120;
-    const maxRadius = 420000;
-    const vertCount = 1 + rings * sectors;
-    const positions = new Float32Array(vertCount * 3);
-    const seabed = new Float32Array(vertCount);
-    const lxz = new Float32Array(vertCount * 2);
-
-    // Center hub vertex
-    positions[0] = 0;
-    positions[1] = 0;
-    positions[2] = 0;
-    lxz[0] = 0;
-    lxz[1] = 0;
-
-    let ptr = 1;
-    for (let r = 1; r <= rings; r++) {
-      const u = r / rings;
-      // ~3.2m inner ring spacing near camera, smoothly accelerating to 420km planetary horizon
-      const rad = 3.2 * r + maxRadius * Math.pow(u, 3.85);
-      for (let s = 0; s < sectors; s++) {
-        const theta = (s / sectors) * Math.PI * 2;
-        const lx = Math.cos(theta) * rad;
-        const lz = Math.sin(theta) * rad;
-        positions[ptr * 3] = lx;
-        positions[ptr * 3 + 1] = 0;
-        positions[ptr * 3 + 2] = lz;
-        lxz[ptr * 2] = lx;
-        lxz[ptr * 2 + 1] = lz;
-        ptr++;
-      }
-    }
-
-    const triCount = sectors + (rings - 1) * sectors * 2;
-    const indices = new Uint32Array(triCount * 3);
-    let iPtr = 0;
-
-    // Inner fan
-    for (let s = 0; s < sectors; s++) {
-      const nextS = (s + 1) % sectors;
-      indices[iPtr++] = 0;
-      indices[iPtr++] = 1 + nextS;
-      indices[iPtr++] = 1 + s;
-    }
-
-    // Concentric annuli
-    for (let r = 0; r < rings - 1; r++) {
-      const ring0 = 1 + r * sectors;
-      const ring1 = 1 + (r + 1) * sectors;
-      for (let s = 0; s < sectors; s++) {
-        const nextS = (s + 1) % sectors;
-        const a = ring0 + s;
-        const b = ring0 + nextS;
-        const c = ring1 + s;
-        const d = ring1 + nextS;
-        indices[iPtr++] = a;
-        indices[iPtr++] = b;
-        indices[iPtr++] = c;
-        indices[iPtr++] = b;
-        indices[iPtr++] = d;
-        indices[iPtr++] = c;
-      }
-    }
-
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    g.setAttribute("aSeabedY", new THREE.BufferAttribute(seabed, 1));
-    g.setIndex(new THREE.BufferAttribute(indices, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), maxRadius * 1.25);
-    return { geometry: g, localXZ: lxz };
-  }, []);
-
-  useEffect(() => {
-    return () => geometry.dispose();
-  }, [geometry]);
-
-  const refreshSeabedAt = useCallback(
-    (snapX: number, snapZ: number) => {
-      const seabedAttr = geometry.getAttribute("aSeabedY") as THREE.BufferAttribute;
-      const arr = seabedAttr.array as Float32Array;
-      const count = arr.length;
-      for (let i = 0; i < count; i++) {
-        const wx = snapX + localXZ[i * 2]!;
-        const wz = snapZ + localXZ[i * 2 + 1]!;
-        arr[i] = evaluateWildLand(seedInt, mode, wx, wz);
-      }
-      seabedAttr.needsUpdate = true;
-    },
-    [geometry, localXZ, mode, seedInt],
-  );
-
-  // Populate initial seabed synchronously on mount / seed change so frame 0 has accurate surf bands
-  useEffect(() => {
-    const startX = mode === "c12" ? -144 : 0;
-    const startZ = mode === "c12" ? -144 : 0;
-    refreshSeabedAt(startX, startZ);
-    lastCellRef.current = {
-      ix: Math.round(startX / 24),
-      iz: Math.round(startZ / 24),
-      key: `${seedInt}:${mode}:24`,
-    };
-    if (meshRef.current) {
-      meshRef.current.position.set(startX, WATER_LEVEL, startZ);
-    }
-  }, [mode, refreshSeabedAt, seedInt]);
-
-  useFrame((state) => {
-    material.uniforms.uTime.value = state.clock.elapsedTime;
-    const cam = state.camera;
-    const distOrigin = Math.hypot(cam.position.x, cam.position.z);
-    const trackFactor = distOrigin < 12000 ? 0.38 : 0.75;
-    const stepM = distOrigin < 12000 ? 24 : 48;
-    const clampedX = Math.max(-140000, Math.min(140000, cam.position.x * trackFactor));
-    const clampedZ = Math.max(-140000, Math.min(140000, cam.position.z * trackFactor));
-    const ix = Math.round(clampedX / stepM);
-    const iz = Math.round(clampedZ / stepM);
-    const key = `${seedInt}:${mode}:${stepM}`;
-    if (
-      ix !== lastCellRef.current.ix ||
-      iz !== lastCellRef.current.iz ||
-      key !== lastCellRef.current.key
-    ) {
-      lastCellRef.current = { ix, iz, key };
-      const snapX = ix * stepM;
-      const snapZ = iz * stepM;
-      if (meshRef.current) {
-        meshRef.current.position.set(snapX, WATER_LEVEL, snapZ);
-      }
-      refreshSeabedAt(snapX, snapZ);
-    }
-  });
-
-  return (
-    <mesh
-      ref={meshRef}
-      position={[0, WATER_LEVEL, 0]}
-      geometry={geometry}
-      material={material}
-      frustumCulled={false}
-      raycast={NOOP_RAYCAST}
-      renderOrder={2}
-    />
-  );
-}
-
-/** Flowing Flat-Lit RGB555 Alpine River Ribbon draining the +76m Cirque Lake to the sea */
-function AlpineRiverMesh({ river }: { river: IslandRiverSpline }) {
-  const mat = useMemo(() => createRiverWaterMaterial(), []);
-  const geo = useMemo(() => buildRiverRibbonGeometry(river), [river]);
-
-  useEffect(() => {
-    return () => {
-      geo.dispose();
-      mat.dispose();
-    };
-  }, [geo, mat]);
-
-  useFrame((state) => {
-    mat.uniforms.uTime.value = state.clock.elapsedTime;
-  });
-
-  if (!geo.getAttribute("position")) return null;
-  return (
-    <mesh
-      geometry={geo}
-      material={mat}
-      raycast={NOOP_RAYCAST}
-      renderOrder={3}
-    />
-  );
-}
-
-/**
  * Procedural 5-Part Chiseled Faceted Cliff Outcrops (`InstancedMesh` + fixed Rapier colliders)
- * breaking up heightfield slope uniformity along alpine ridges, river gorges, sea cliffs, and Forever mesas.
  */
 function CliffOutcropBatch({ cliffs }: { cliffs: readonly CliffOutcropInstance[] }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
@@ -491,363 +287,14 @@ function CliffOutcropBatch({ cliffs }: { cliffs: readonly CliffOutcropInstance[]
   );
 }
 
-/**
- * Forever Road ±240 km (`480 km × 480 km`) Camera-Tracking Continental Clipmap (`NOFOG`):
- * Concentrates inner vertices right around the active 4x5 `<KhrHeightfield>` corridor (~22 m spacing)
- * and stretches seamlessly to ±240,000 m Basin-and-Range mountain ranges in every direction so zooming
- * out to `maxDistance = 90,000 m` never reveals a rectangular "small play area" edge.
- */
-function ForeverHorizonSkirt({
-  seed,
-  activeChunkZ,
-  sampleCorridorGround,
-  evaluateMacroHorizonHeight,
-  material,
-}: {
-  seed: string;
-  activeChunkZ: number;
-  sampleCorridorGround: (x: number, z: number) => number;
-  evaluateMacroHorizonHeight: (x: number, z: number) => number;
-  material: THREE.ShaderMaterial;
-}) {
-  const [camSectorX, setCamSectorX] = useState(0);
-  const camSectorXRef = useRef(0);
-
-  useFrame((state) => {
-    const sx = Math.round(state.camera.position.x / 4096);
-    if (sx !== camSectorXRef.current) {
-      camSectorXRef.current = sx;
-      setCamSectorX(sx);
-    }
-  });
-
-  const geo = useMemo(() => {
-    const segs = 160;
-    const halfSpan = 420000;
-    const centerX = camSectorX * 4096;
-    const centerZ = (activeChunkZ + 1.5) * CHUNK_SIZE;
-
-    const minActX = -2 * CHUNK_SIZE;
-    const maxActX = 2 * CHUNK_SIZE;
-    const minActZ = (activeChunkZ - 1) * CHUNK_SIZE;
-    const maxActZ = (activeChunkZ + 4) * CHUNK_SIZE;
-
-    const stride = segs + 1;
-    const count = stride * stride;
-    const positions = new Float32Array(count * 3);
-    const normals = new Float32Array(count * 3);
-    const uvs = new Float32Array(count * 2);
-    const roadMask = new Float32Array(count);
-    const scorch = new Float32Array(count);
-    const biome = new Float32Array(count * 4);
-    const wxGrid = new Float32Array(count);
-    const wzGrid = new Float32Array(count);
-
-    const sampleSkirtY = (wx: number, wz: number): number => {
-      const dxOut = Math.max(minActX - wx, 0, wx - maxActX);
-      const dzOut = Math.max(minActZ - wz, 0, wz - maxActZ);
-      const distOut = Math.hypot(dxOut, dzOut);
-      if (distOut <= 0.001) {
-        const inX = Math.min(wx - minActX, maxActX - wx);
-        const inZ = Math.min(wz - minActZ, maxActZ - wz);
-        const inDepth = Math.max(0, Math.min(inX, inZ));
-        return sampleCorridorGround(wx, wz) - 0.45 - Math.min(18.0, inDepth * 0.28);
-      }
-      const macroH = evaluateMacroHorizonHeight(wx, wz);
-      if (distOut < 440.0) {
-        const nearH = sampleCorridorGround(wx, wz);
-        const t = distOut / 440.0;
-        const s = t * t * (3 - 2 * t);
-        return (nearH - 0.45 * (1.0 - s)) * (1.0 - s) + macroH * s;
-      }
-      return macroH;
-    };
-
-    const warp = (u: number): number => u * (0.032 + 0.968 * u * u);
-
-    for (let r = 0; r <= segs; r++) {
-      const uz = (r / segs) * 2 - 1;
-      const wz = centerZ + halfSpan * warp(uz);
-      for (let c = 0; c <= segs; c++) {
-        const ux = (c / segs) * 2 - 1;
-        const wx = centerX + halfSpan * warp(ux);
-        const idx = r * stride + c;
-        const wy = sampleSkirtY(wx, wz);
-        wxGrid[idx] = wx;
-        wzGrid[idx] = wz;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        uvs[idx * 2] = wx * 0.01;
-        uvs[idx * 2 + 1] = wz * 0.01;
-      }
-    }
-
-    for (let r = 0; r <= segs; r++) {
-      const rD = Math.max(0, r - 1);
-      const rU = Math.min(segs, r + 1);
-      for (let c = 0; c <= segs; c++) {
-        const cL = Math.max(0, c - 1);
-        const cR = Math.min(segs, c + 1);
-        const idx = r * stride + c;
-        const iL = r * stride + cL;
-        const iR = r * stride + cR;
-        const iD = rD * stride + c;
-        const iU = rU * stride + c;
-
-        const spanX = Math.max(1, wxGrid[iR]! - wxGrid[iL]!);
-        const spanZ = Math.max(1, wzGrid[iU]! - wzGrid[iD]!);
-        const dhdx = (positions[iR * 3 + 1]! - positions[iL * 3 + 1]!) / spanX;
-        const dhdz = (positions[iU * 3 + 1]! - positions[iD * 3 + 1]!) / spanZ;
-        const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
-
-        normals[idx * 3] = -dhdx * invLen;
-        normals[idx * 3 + 1] = invLen;
-        normals[idx * 3 + 2] = -dhdz * invLen;
-
-        const wy = positions[idx * 3 + 1]!;
-        biome[idx * 4] = 0.96;
-        biome[idx * 4 + 1] = 0.0;
-        biome[idx * 4 + 2] = 0.0;
-        biome[idx * 4 + 3] = Math.max(0, Math.min(1, (wy - 640) / 150));
-      }
-    }
-
-    const triIndices = new Uint32Array(segs * segs * 6);
-    let p = 0;
-    for (let r = 0; r < segs; r++) {
-      for (let c = 0; c < segs; c++) {
-        const i00 = r * stride + c;
-        const i10 = i00 + 1;
-        const i01 = i00 + stride;
-        const i11 = i01 + 1;
-        const y00 = positions[i00 * 3 + 1]!;
-        const y10 = positions[i10 * 3 + 1]!;
-        const y01 = positions[i01 * 3 + 1]!;
-        const y11 = positions[i11 * 3 + 1]!;
-        if (Math.abs(y00 - y11) + 0.02 < Math.abs(y10 - y01)) {
-          triIndices[p++] = i00;
-          triIndices[p++] = i01;
-          triIndices[p++] = i11;
-          triIndices[p++] = i00;
-          triIndices[p++] = i11;
-          triIndices[p++] = i10;
-        } else {
-          triIndices[p++] = i00;
-          triIndices[p++] = i01;
-          triIndices[p++] = i10;
-          triIndices[p++] = i10;
-          triIndices[p++] = i01;
-          triIndices[p++] = i11;
-        }
-      }
-    }
-
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    g.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
-    g.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-    g.setAttribute("aRoad", new THREE.BufferAttribute(roadMask, 1));
-    g.setAttribute("aScorch", new THREE.BufferAttribute(scorch, 1));
-    g.setAttribute("aBiome", new THREE.BufferAttribute(biome, 4));
-    g.setIndex(new THREE.BufferAttribute(triIndices, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(centerX, 0, centerZ), halfSpan * 1.5);
-    return g;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed, activeChunkZ, camSectorX, sampleCorridorGround, evaluateMacroHorizonHeight]);
-
-  useEffect(() => {
-    return () => geo.dispose();
-  }, [geo]);
-
-  return (
-    <mesh
-      geometry={geo}
-      material={material}
-      frustumCulled={false}
-      raycast={NOOP_RAYCAST}
-      receiveShadow
-    />
-  );
-}
-
-/**
- * Forever Road ±45 km (`90 km` total span) Continuous Macro Highway Ribbon:
- * Extends the crowned highway spline seamlessly ahead of and behind the active 5-chunk high-res
- * corridor so zooming out to planetary altitude shows the road snaking endlessly to the horizon.
- */
-function InfiniteForeverRoadMacroRibbon({
-  seed,
-  activeChunkZ,
-  roadTex,
-}: {
-  seed: string;
-  activeChunkZ: number;
-  roadTex: THREE.Texture;
-}) {
-  const geo = useMemo(() => {
-    const seedInt = seedFrom(sanitizeSeed(seed) || "K7M9P2QR");
-    const minActZ = (activeChunkZ - 1) * CHUNK_SIZE;
-    const maxActZ = (activeChunkZ + 4) * CHUNK_SIZE;
-    const centerZ = (activeChunkZ + 1.5) * CHUNK_SIZE;
-    const step = 48;
-    const baseHalfW = 5.4;
-
-    const segments: Array<{ z0: number; z1: number }> = [
-      { z0: (activeChunkZ - 440) * CHUNK_SIZE, z1: minActZ + 8 },
-      { z0: maxActZ - 8, z1: (activeChunkZ + 445) * CHUNK_SIZE },
-    ];
-
-    const posList: number[] = [];
-    const normList: number[] = [];
-    const uvList: number[] = [];
-    const idxList: number[] = [];
-
-    for (const seg of segments) {
-      const stepsCount = Math.max(2, Math.ceil((seg.z1 - seg.z0) / step));
-      const baseVert = posList.length / 3;
-      let distAcc = 0;
-      let prevX = 0;
-      let prevZ = 0;
-
-      for (let i = 0; i <= stepsCount; i++) {
-        const t = i / stepsCount;
-        const z = seg.z0 + (seg.z1 - seg.z0) * t;
-        const cx = evaluateInfiniteHighwayX(seedInt, z);
-        const cy = evaluateInfiniteHighwayY(seedInt, z) + 0.52;
-
-        if (i > 0) {
-          distAcc += Math.hypot(cx - prevX, z - prevZ);
-        }
-        prevX = cx;
-        prevZ = z;
-
-        const dx =
-          evaluateInfiniteHighwayX(seedInt, z + 8) - evaluateInfiniteHighwayX(seedInt, z - 8);
-        const dz = 16;
-        const invLen = 1 / Math.hypot(dx, dz);
-        const nx = dz * invLen;
-        const nz = -dx * invLen;
-
-        const absDz = Math.abs(z - centerZ);
-        const taper =
-          absDz <= 105000
-            ? 1
-            : absDz >= 140000
-              ? 0.02
-              : 1 - ((absDz - 105000) / 35000) * 0.98;
-        const halfW = baseHalfW * taper;
-
-        // Left shoulder, crowned center, right shoulder
-        posList.push(cx - nx * halfW, cy - 0.08, z - nz * halfW);
-        posList.push(cx, cy + 0.08, z);
-        posList.push(cx + nx * halfW, cy - 0.08, z + nz * halfW);
-
-        normList.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-        const vCoord = distAcc / 16.0;
-        uvList.push(0, vCoord, 0.5, vCoord, 1, vCoord);
-
-        if (i < stepsCount) {
-          const r0 = baseVert + i * 3;
-          const r1 = r0 + 3;
-          idxList.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
-          idxList.push(r0 + 1, r1 + 1, r0 + 2, r0 + 2, r1 + 1, r1 + 2);
-        }
-      }
-    }
-
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(posList), 3));
-    g.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normList), 3));
-    g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvList), 2));
-    g.setIndex(new THREE.BufferAttribute(new Uint32Array(idxList), 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, centerZ), 155000);
-    return g;
-  }, [seed, activeChunkZ]);
-
-  useEffect(() => {
-    return () => geo.dispose();
-  }, [geo]);
-
-  return (
-    <mesh geometry={geo} frustumCulled={false} raycast={NOOP_RAYCAST} receiveShadow>
-      <meshStandardMaterial
-        color="#ffffff"
-        map={roadTex}
-        roughness={0.84}
-        metalness={0.05}
-        flatShading
-        polygonOffset
-        polygonOffsetFactor={-1}
-        polygonOffsetUnits={-1}
-      />
-    </mesh>
-  );
-}
-
-function InlandWaterMesh({
-  body,
-  sampleGround,
-  fogHex,
-}: {
-  body: InlandWaterBody;
-  sampleGround: (x: number, z: number) => number;
-  fogHex: string;
-}) {
-  const mat = useMemo(() => createInlandWaterMaterial(body.style), [body.style]);
-  const matRef = useRef<THREE.ShaderMaterial>(mat);
-  matRef.current = mat;
-
-  useEffect(() => {
-    mat.uniforms.uFogColor.value.set(fogHex);
-  }, [mat, fogHex]);
-
-  useEffect(() => {
-    return () => mat.dispose();
-  }, [mat]);
-
-  const geo = useMemo(() => {
-    const g = new THREE.PlaneGeometry(body.spanX, body.spanZ, body.segments, body.segments);
-    g.rotateX(-Math.PI * 0.5);
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    const seabed = new Float32Array(pos.count);
-    const basinR = new Float32Array(pos.count);
-    for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i);
-      const lz = pos.getZ(i);
-      const wx = body.centerX + lx;
-      const wz = body.centerZ + lz;
-      seabed[i] = sampleGround(wx, wz);
-      basinR[i] = Math.hypot(lx / body.rx, lz / body.rz);
-    }
-    g.setAttribute("aSeabedY", new THREE.BufferAttribute(seabed, 1));
-    g.setAttribute("aBasinR", new THREE.BufferAttribute(basinR, 1));
-    g.computeBoundingSphere();
-    return g;
-  }, [body, sampleGround]);
-
-  useEffect(() => {
-    return () => geo.dispose();
-  }, [geo]);
-
-  useFrame((state) => {
-    matRef.current.uniforms.uTime.value = state.clock.elapsedTime;
-  });
-
-  return (
-    <mesh
-      position={[body.centerX, body.levelY, body.centerZ]}
-      geometry={geo}
-      material={mat}
-      raycast={NOOP_RAYCAST}
-      renderOrder={3}
-    />
-  );
-}
-
 interface DebrisSnapshot {
   id: string;
   kind: PieceKind;
+  glbFile: string;
+  hx: number;
+  hy: number;
+  hz: number;
+  color: string;
   x: number;
   y: number;
   z: number;
@@ -862,12 +309,22 @@ interface DebrisSnapshot {
 
 function DebrisRigidPiece({ frag }: { frag: DebrisSnapshot }) {
   const rbRef = useRef<RapierRigidBody>(null);
-  const geo = useMemo(() => createC12PieceGeometry(frag.kind), [frag.kind]);
+  const cachedTpl = frag.glbFile ? getCachedRciGlbTemplate(frag.glbFile) : undefined;
+  const usesCachedGlb = Boolean(cachedTpl?.opaqueGeo);
+
+  const fallbackGeo = useMemo(() => {
+    if (usesCachedGlb) return null;
+    if (frag.glbFile && frag.hx > 0 && frag.hy > 0 && frag.hz > 0) {
+      return new THREE.BoxGeometry(frag.hx * 2, frag.hy * 2, frag.hz * 2);
+    }
+    return createC12PieceGeometry(frag.kind);
+  }, [usesCachedGlb, frag.glbFile, frag.hx, frag.hy, frag.hz, frag.kind]);
+
   const style = C12_PIECE_STYLE[frag.kind] ?? C12_PIECE_STYLE.Wall;
 
   useEffect(() => {
-    return () => geo.dispose();
-  }, [geo]);
+    return () => fallbackGeo?.dispose();
+  }, [fallbackGeo]);
 
   useEffect(() => {
     const rb = rbRef.current;
@@ -876,19 +333,28 @@ function DebrisRigidPiece({ frag }: { frag: DebrisSnapshot }) {
     rb.setAngvel({ x: frag.wx, y: frag.wy, z: frag.wz }, true);
   }, [frag.vx, frag.vy, frag.vz, frag.wx, frag.wy, frag.wz]);
 
-  const halfExtents: [number, number, number] =
-    frag.kind === "Wall" || frag.kind === "Doorway"
+  const isGlbFrag = Boolean(frag.glbFile && frag.hx > 0);
+
+  const halfExtents: [number, number, number] = isGlbFrag
+    ? [frag.hx, frag.hy, frag.hz]
+    : frag.kind === "Wall" || frag.kind === "Doorway"
       ? [SIDE_METRES * 0.48, STOREY_METRES * 0.48, 0.14]
       : frag.kind === "DoorLeaf"
         ? [0.44, 1.02, 0.06]
         : [SIDE_METRES * 0.46, 0.22, SIDE_METRES * 0.46];
 
-  const colliderOffset: [number, number, number] =
-    frag.kind === "Wall" || frag.kind === "Doorway"
+  const colliderOffset: [number, number, number] = isGlbFrag
+    ? usesCachedGlb
+      ? [0, frag.hy, 0]
+      : [0, 0, 0]
+    : frag.kind === "Wall" || frag.kind === "Doorway"
       ? [0, STOREY_METRES * 0.5, 0]
       : frag.kind === "DoorLeaf"
         ? [0, 1.02, 0]
         : [0, 0.05, 0];
+
+  const activeGeo = cachedTpl?.opaqueGeo ?? fallbackGeo;
+  if (!activeGeo) return null;
 
   return (
     <RigidBody
@@ -901,15 +367,30 @@ function DebrisRigidPiece({ frag }: { frag: DebrisSnapshot }) {
       angularDamping={0.32}
       mass={140}
     >
-      <CuboidCollider args={halfExtents} position={colliderOffset} friction={0.82} restitution={0.18} />
-      <mesh geometry={geo} castShadow receiveShadow raycast={NOOP_RAYCAST}>
-        <meshStandardMaterial
-          color={style.color}
-          roughness={style.roughness}
-          metalness={style.metalness}
-          flatShading
+      <CuboidCollider
+        args={halfExtents}
+        position={colliderOffset}
+        friction={0.82}
+        restitution={0.18}
+      />
+      {usesCachedGlb && cachedTpl?.opaqueMat ? (
+        <mesh
+          geometry={activeGeo}
+          material={cachedTpl.opaqueMat}
+          castShadow
+          receiveShadow
+          raycast={NOOP_RAYCAST}
         />
-      </mesh>
+      ) : (
+        <mesh geometry={activeGeo} castShadow receiveShadow raycast={NOOP_RAYCAST}>
+          <meshStandardMaterial
+            color={frag.color || style.color}
+            roughness={style.roughness}
+            metalness={style.metalness}
+            flatShading
+          />
+        </mesh>
+      )}
     </RigidBody>
   );
 }
@@ -932,7 +413,9 @@ export function TerrainSystem({
   const seed = useEditorStore((s) => s.seed);
   const mode = useEditorStore((s) => s.mode);
   const ops = useEditorStore((s) => s.ops);
+  const activeChunkX = useEditorStore((s) => s.activeChunkX);
   const activeChunkZ = useEditorStore((s) => s.activeChunkZ);
+  const strictNoFog = useEditorStore((s) => s.strictNoFog);
   const tool = useEditorStore((s) => s.tool);
   const sculptMode = useEditorStore((s) => s.sculptMode);
   const brushRadius = useEditorStore((s) => s.brushRadius);
@@ -949,6 +432,8 @@ export function TerrainSystem({
   const reticleAimEnabled = useEditorStore((s) => s.reticleAimEnabled);
   const colliderVersion = useEditorStore((s) => s.colliderVersion);
   const exportGlbNonce = useEditorStore((s) => s.exportGlbNonce);
+  const liveDebrisActive = useEditorStore((s) => s.liveDebrisActive);
+  const setLiveDebrisActive = useEditorStore((s) => s.setLiveDebrisActive);
   const pushOp = useEditorStore((s) => s.pushOp);
   const bumpCollider = useEditorStore((s) => s.bumpCollider);
   const setSpurPointCount = useEditorStore((s) => s.setSpurPointCount);
@@ -977,6 +462,7 @@ export function TerrainSystem({
   } | null>(null);
   const rciDragStartRef = useRef<[number, number] | null>(null);
   const rciLatestBoxRef = useRef<SnappedRciZoneBox | null>(null);
+  const rciExportGroupRef = useRef<THREE.Group | null>(null);
   const [debrisList, setDebrisList] = useState<DebrisSnapshot[]>([]);
 
   const chunkHandlesRef = useRef<Map<string, ChunkRuntimeHandle>>(new Map());
@@ -990,6 +476,8 @@ export function TerrainSystem({
     t: 0,
   });
   const lastReticleRayTimeRef = useRef(0);
+  const lastDebrisSleepCheckRef = useRef(0);
+  const debrisWakeTimestampRef = useRef(0);
   const latestAimHitRef = useRef<THREE.Vector3 | null>(null);
   const handledExportRef = useRef(exportGlbNonce);
 
@@ -1012,7 +500,6 @@ export function TerrainSystem({
     [],
   );
 
-  // Sync Koota DebrisFragmentTrait entities when ops change (e.g., Crater blast, Undo, or Seed Reset)
   const syncDebrisFromKoota = useCallback(() => {
     const items: DebrisSnapshot[] = [];
     ecsWorld.query(DebrisFragmentTrait).forEach((ent) => {
@@ -1020,7 +507,12 @@ export function TerrainSystem({
       if (d) {
         items.push({
           id: d.id,
-          kind: d.kind as PieceKind,
+          kind: (d.kind || "Wall") as PieceKind,
+          glbFile: d.glbFile || "",
+          hx: d.hx || 0,
+          hy: d.hy || 0,
+          hz: d.hz || 0,
+          color: d.color || "",
           x: d.x,
           y: d.y,
           z: d.z,
@@ -1035,7 +527,13 @@ export function TerrainSystem({
       }
     });
     setDebrisList(items);
-  }, []);
+    if (items.length > 0) {
+      debrisWakeTimestampRef.current = performance.now();
+      setLiveDebrisActive(true);
+    } else {
+      setLiveDebrisActive(false);
+    }
+  }, [setLiveDebrisActive]);
 
   useEffect(() => {
     syncDebrisFromKoota();
@@ -1061,7 +559,6 @@ export function TerrainSystem({
   const terrainWorkerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef(0);
 
-  // Zero-copy Web Worker background chunk generator for Forever Road streaming prefetch
   useEffect(() => {
     if (typeof Worker === "undefined") return;
     const worker = new Worker(new URL("../core/terrain.worker.ts", import.meta.url), {
@@ -1081,8 +578,8 @@ export function TerrainSystem({
   }, []);
 
   const built = useMemo(
-    () => buildKolmogorovWorld(seed, mode, ops, activeChunkZ),
-    [seed, mode, ops, activeChunkZ],
+    () => buildKolmogorovWorld(seed, mode, ops, activeChunkZ, undefined, { activeChunkX }),
+    [seed, mode, ops, activeChunkX, activeChunkZ],
   );
 
   const c12PlacementIndex = useMemo(
@@ -1090,30 +587,32 @@ export function TerrainSystem({
     [built.c12Pieces],
   );
 
-  // Prefetch upcoming Forever Road horizon chunks off-thread so panning or driving hits warm LRU cache
+  // Prefetch 2D perimeter ring around `[activeChunkX - 2 .. activeChunkX + 1] × [activeChunkZ - 1 .. activeChunkZ + 3]`
   useEffect(() => {
     if (mode !== "highway" || !terrainWorkerRef.current) return;
     const nextCz = activeChunkZ + 4;
     const prevCz = activeChunkZ - 2;
+    const leftCx = activeChunkX - 3;
+    const rightCx = activeChunkX + 2;
+    const prefetchCoords: Array<[number, number]> = [];
+    for (let cx = activeChunkX - 2; cx <= activeChunkX + 1; cx++) {
+      prefetchCoords.push([cx, nextCz], [cx, prevCz]);
+    }
+    for (let cz = activeChunkZ - 1; cz <= activeChunkZ + 3; cz++) {
+      prefetchCoords.push([leftCx, cz], [rightCx, cz]);
+    }
+
     const req: TerrainWorkerRequest = {
       reqId: ++workerReqIdRef.current,
       seed,
       mode,
       ops,
+      activeChunkX,
       activeChunkZ: activeChunkZ + 1,
-      chunkCoords: [
-        [-2, nextCz],
-        [-1, nextCz],
-        [0, nextCz],
-        [1, nextCz],
-        [-2, prevCz],
-        [-1, prevCz],
-        [0, prevCz],
-        [1, prevCz],
-      ],
+      chunkCoords: prefetchCoords,
     };
     terrainWorkerRef.current.postMessage(req);
-  }, [seed, mode, ops, activeChunkZ]);
+  }, [seed, mode, ops, activeChunkX, activeChunkZ]);
 
   const initialSpawnKeyRef = useRef("");
   useEffect(() => {
@@ -1218,7 +717,6 @@ export function TerrainSystem({
     };
   }, [networkRoadGeo, splitGoreGeo]);
 
-  // Live @khr3/roads Spline Spur Preview Ribbon + maxGrade % telemetry
   const spurPreview = useMemo(() => {
     if (tool !== "road" || spurPoints.length === 0) return null;
     const pts: V3[] =
@@ -1251,75 +749,27 @@ export function TerrainSystem({
     return () => c12GhostGeo?.dispose();
   }, [c12GhostGeo]);
 
-  // SimReady Khronos `.glb` Export via `@khr3/core` `exportKhrGlb`
+  // Complete Khronos `.glb` World Export (terrain + roads + @khr3/c12 + split-grammar/RCI .glb cities & colliders)
   useEffect(() => {
     if (exportGlbNonce === handledExportRef.current) return;
     handledExportRef.current = exportGlbNonce;
 
-    const root = new THREE.Group();
-    root.name = `khr3_${mode}_${seed}`;
-    const exportSpecs: Array<{
-      nodeName: string;
-      collider: { meshNodeName: string; friction: number };
-    }> = [];
-    const disposables: Array<THREE.BufferGeometry | THREE.Material> = [];
-
-    built.chunks.forEach((chunk) => {
-      const cGeo = createHeightfieldGeometry(
-        chunk.heights,
-        chunk.size,
-        chunk.size,
-        chunk.segments,
-        chunk.segments,
-        "row-major",
-      );
-      cGeo.setAttribute("normal", new THREE.BufferAttribute(chunk.normals.slice(), 3));
-      const cMat = new THREE.MeshStandardMaterial({
-        color: "#4a6b3b",
-        roughness: 0.88,
-        flatShading: true,
-      });
-      const cMesh = new THREE.Mesh(cGeo, cMat);
-      cMesh.name = `TerrainChunk_${chunk.key}`;
-      cMesh.position.set(chunk.centerX, 0, chunk.centerZ);
-      root.add(cMesh);
-      exportSpecs.push({
-        nodeName: cMesh.name,
-        collider: { meshNodeName: cMesh.name, friction: 0.85 },
-      });
-      disposables.push(cGeo, cMat);
+    void exportWorldToKhrGlb({
+      seed,
+      mode,
+      built,
+      networkRoadGeo,
+      splitGoreGeo,
+    }).then((glbBuffer) => {
+      const blob = new Blob([glbBuffer], { type: "model/gltf-binary" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `khr3-${mode}-${seed}.glb`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
     });
-
-    if (networkRoadGeo.getAttribute("position")) {
-      const rGeo = networkRoadGeo.clone();
-      const rMat = new THREE.MeshStandardMaterial({
-        color: "#282c32",
-        roughness: 0.85,
-        flatShading: true,
-      });
-      const rMesh = new THREE.Mesh(rGeo, rMat);
-      rMesh.name = "RoadSplineRibbon";
-      root.add(rMesh);
-      exportSpecs.push({
-        nodeName: "RoadSplineRibbon",
-        collider: { meshNodeName: "RoadSplineRibbon", friction: 0.95 },
-      });
-      disposables.push(rGeo, rMat);
-    }
-
-    void exportKhrGlb(root, exportSpecs, { khr3Seed: seed, khr3Topology: mode }).then(
-      (glbBuffer) => {
-        for (const d of disposables) d.dispose();
-        const blob = new Blob([glbBuffer], { type: "model/gltf-binary" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `khr3-${mode}-${seed}.glb`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 2000);
-      },
-    );
-  }, [exportGlbNonce, mode, seed, built.chunks, networkRoadGeo]);
+  }, [exportGlbNonce, mode, seed, built, networkRoadGeo, splitGoreGeo]);
 
   const fogHex = mode === "highway" ? "#d4e6f7" : "#c2def6";
 
@@ -1339,7 +789,9 @@ export function TerrainSystem({
       tool === "zone" || (tool === "c12" && c12BuildMode !== "zone") ? 1.0 : 0.0;
     terrainMat.uniforms.uAridBlend.value = mode === "highway" ? 1.0 : 0.0;
 
-    // NOFOG invariant: 0..115 km stays 100% pure haze-free RGB555; outer 115..340 km rim dissolves into exact sky horizon inside 420 km clipmaps
+    // Honest NOFOG default (`uStrictNoFog = 1.0` -> zero distance fog across all 420 km; `0.0` -> optional rim blend)
+    terrainMat.uniforms.uStrictNoFog.value = strictNoFog ? 1.0 : 0.0;
+    oceanMat.uniforms.uStrictNoFog.value = strictNoFog ? 1.0 : 0.0;
     terrainMat.uniforms.uFogNear.value = 115000.0;
     terrainMat.uniforms.uFogFar.value = 340000.0;
     oceanMat.uniforms.uFogNear.value = 115000.0;
@@ -1347,9 +799,18 @@ export function TerrainSystem({
 
     terrainMat.uniforms.uFogColor.value.set(fogHex);
     oceanMat.uniforms.uFogColor.value.set(fogHex);
-  }, [tool, c12BuildMode, brushRadius, zonePreset, mode, fogHex, terrainMat, oceanMat]);
+  }, [
+    tool,
+    c12BuildMode,
+    brushRadius,
+    zonePreset,
+    mode,
+    fogHex,
+    strictNoFog,
+    terrainMat,
+    oceanMat,
+  ]);
 
-  // Evaluate @khr3/c12 Socket Piece or Lattice Candidate Pose at world hit point
   const evaluateC12PieceCandidate = useCallback(
     (wx: number, wy: number, wz: number) => {
       const targetSocketKind = socketFor(c12PieceKind);
@@ -1363,7 +824,6 @@ export function TerrainSystem({
       let bestPose: PiecePose | null = null;
       let bestDist2 = 3.2 * 3.2;
 
-      // Search nearby placed C12 pieces for matching open worldSockets
       for (let i = 0; i < built.c12Pieces.length; i++) {
         const existing = built.c12Pieces[i]!;
         const ef = poseToFloat(existing.pose);
@@ -1417,7 +877,6 @@ export function TerrainSystem({
     [c12PieceKind, c12Yaw, built, c12PlacementIndex],
   );
 
-  // Commit active in-place Valheim brush stroke as a single deterministic `valheim_stroke` MapOp
   const finishValheimStroke = useCallback(() => {
     if (!isSculptingRef.current) return;
     isSculptingRef.current = false;
@@ -1531,7 +990,6 @@ export function TerrainSystem({
     rciStyle,
   ]);
 
-  // Fast (< 1 ms) localized per-chunk delta buffer mutation + partial geometry patch during live strokes
   const applyLiveValheimStamp = useCallback(
     (wx: number, wz: number) => {
       const now = performance.now();
@@ -1573,7 +1031,7 @@ export function TerrainSystem({
             chunk.segments,
             dirty,
           );
-          (geometry as unknown as { boundsTree?: MeshBVH }).boundsTree = undefined;
+          disposeBoundsTree.call(geometry);
         }
       });
       invalidate();
@@ -1581,7 +1039,7 @@ export function TerrainSystem({
     [brushRadius, brushStrength, invalidate, sculptMode],
   );
 
-  // Execute Koota ECS Destructive Crater + @khr3/c12 Foundation-Support BFS Collapse
+  // Execute Koota ECS Destructive Crater across BOTH `@khr3/c12` BFS lattices AND Split-Grammar / RCI `.glb` buildings!
   const triggerKootaCraterAt = useCallback(
     (pt: THREE.Vector3) => {
       const depth = Number(Math.max(2.0, brushRadius * 0.34).toFixed(2));
@@ -1605,13 +1063,24 @@ export function TerrainSystem({
         },
       });
 
-      const maxFragments = Math.min(48, collapse.collapsed.length);
-      for (let i = 0; i < maxFragments; i++) {
+      const rciCollapse = solveRciCraterDestruction(
+        built.rciNetwork,
+        [{ x: pt.x, z: pt.z, r: brushRadius, depth }],
+        22,
+      );
+
+      const maxC12Fragments = Math.min(36, collapse.collapsed.length);
+      for (let i = 0; i < maxC12Fragments; i++) {
         const frag = collapse.collapsed[i]!;
         ecsWorld.spawn(
           DebrisFragmentTrait({
             id: `${frag.id}-${makeOpId()}`,
             kind: frag.kind,
+            glbFile: "",
+            hx: 0,
+            hy: 0,
+            hz: 0,
+            color: "",
             x: frag.position[0],
             y: frag.position[1],
             z: frag.position[2],
@@ -1622,6 +1091,32 @@ export function TerrainSystem({
             wx: frag.angvel[0],
             wy: frag.angvel[1],
             wz: frag.angvel[2],
+            spawnedAt: Date.now(),
+          }),
+        );
+      }
+
+      for (let i = 0; i < rciCollapse.collapsedFragments.length; i++) {
+        const rf = rciCollapse.collapsedFragments[i]!;
+        ecsWorld.spawn(
+          DebrisFragmentTrait({
+            id: `${rf.id}-${makeOpId()}`,
+            kind: "Wall",
+            glbFile: rf.asset,
+            hx: rf.hx,
+            hy: rf.hy,
+            hz: rf.hz,
+            color: rf.color,
+            x: rf.position[0],
+            y: rf.position[1],
+            z: rf.position[2],
+            yawRad: rf.rotY,
+            vx: rf.linvel[0],
+            vy: rf.linvel[1],
+            vz: rf.linvel[2],
+            wx: rf.angvel[0],
+            wy: rf.angvel[1],
+            wz: rf.angvel[2],
             spawnedAt: Date.now(),
           }),
         );
@@ -1639,7 +1134,6 @@ export function TerrainSystem({
         true,
       );
 
-      // Wake and radially impulse nearby dynamic Rapier bodies (parked vehicles, props, debris)
       const wakeR = brushRadius * 2.4;
       rapierWorld.bodies.forEach((body) => {
         if (!body.isDynamic()) return;
@@ -1671,7 +1165,6 @@ export function TerrainSystem({
     [brushRadius, built, invalidate, rapierWorld, syncDebrisFromKoota],
   );
 
-  // Unified tool execution at any 3D hit point (used by both desktop pointer click and mobile center-reticle button)
   const executeToolAtPoint = useCallback(
     (pt: THREE.Vector3, startContinuousDrag: boolean) => {
       if (tool === "sculpt") {
@@ -1788,13 +1281,11 @@ export function TerrainSystem({
     ],
   );
 
-  // Update hover ghosts + imperative reticle telemetry readout without 60Hz React state churn
   const updateHoverFeedback = useCallback(
     (pt: THREE.Vector3) => {
       latestAimHitRef.current = _hitPtScratch.copy(pt);
       terrainMat.uniforms.uBrushPos.value.copy(pt);
 
-      // Compute local terrain grade % via central difference
       const eps = 2.5;
       const dhdx =
         (built.sampleSeabedOrGround(pt.x + eps, pt.z) -
@@ -1940,7 +1431,6 @@ export function TerrainSystem({
     ],
   );
 
-  // Register imperative center-reticle action + @khr3/roads spur commit/clear handlers
   useEffect(() => {
     reticleReadoutSink.triggerCenterAction = () => {
       if (latestAimHitRef.current) {
@@ -1972,10 +1462,24 @@ export function TerrainSystem({
     };
   }, [built.roadHalfWidth, executeToolAtPoint, pushOp, setSpurPointCount, spurPoints]);
 
-  // Center-screen reticle raycast (~18 Hz) for conflict-free mobile touch aiming & optional desktop reticle
   useFrame((state) => {
-    if (tool === "play" || !reticleAimEnabled) return;
     const now = state.clock.elapsedTime;
+    if (liveDebrisActive && tool !== "play" && now - lastDebrisSleepCheckRef.current >= 0.45) {
+      lastDebrisSleepCheckRef.current = now;
+      if (performance.now() - debrisWakeTimestampRef.current > 650) {
+        let anyAwake = false;
+        rapierWorld.bodies.forEach((body) => {
+          if (body.isDynamic() && !body.isSleeping()) {
+            anyAwake = true;
+          }
+        });
+        if (!anyAwake) {
+          setLiveDebrisActive(false);
+        }
+      }
+    }
+
+    if (tool === "play" || !reticleAimEnabled) return;
     if (now - lastReticleRayTimeRef.current < 0.055) return;
     lastReticleRayTimeRef.current = now;
 
@@ -1990,7 +1494,6 @@ export function TerrainSystem({
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     if (e.button !== 0) return;
-    // On coarse-pointer touch screens with center reticle active, 1-finger drag orbits the camera cleanly!
     if (reticleAimEnabled && e.pointerType === "touch") return;
 
     if (
@@ -2017,8 +1520,10 @@ export function TerrainSystem({
       applyLiveValheimStamp(e.point.x, e.point.z);
     } else if (dragNodeIdx !== null && tool === "road") {
       e.stopPropagation();
-      const maxBound = mode === "highway" ? 580 : built.worldSpanX * 0.48;
-      const clampedX = Math.max(-maxBound, Math.min(maxBound, e.point.x));
+      const clampedX =
+        mode === "highway"
+          ? e.point.x
+          : Math.max(-built.worldSpanX * 0.48, Math.min(built.worldSpanX * 0.48, e.point.x));
       const clampedZ =
         mode === "highway"
           ? e.point.z
@@ -2083,11 +1588,12 @@ export function TerrainSystem({
         />
       ))}
 
-      {/* Forever Road ±240 km Continental Horizon Clipmap + ±45 km Macro Highway Ribbon (NOFOG) */}
+      {/* Forever Road 2D (activeChunkX, activeChunkZ) Continental Horizon Clipmap + Multi-Branch Split Network */}
       {mode === "highway" && (
         <>
           <ForeverHorizonSkirt
             seed={seed}
+            activeChunkX={activeChunkX}
             activeChunkZ={activeChunkZ}
             sampleCorridorGround={built.sampleSeabedOrGround}
             evaluateMacroHorizonHeight={built.evaluateMacroHorizonHeight}
@@ -2095,16 +1601,16 @@ export function TerrainSystem({
           />
           <InfiniteForeverRoadMacroRibbon
             seed={seed}
+            activeChunkX={activeChunkX}
             activeChunkZ={activeChunkZ}
             roadTex={roadTex}
+            strictNoFog={strictNoFog}
           />
         </>
       )}
 
-      {/* Procedural 5-Part Faceted Cliff Outcrops (InstancedMesh + Fixed Rapier Colliders) */}
       <CliffOutcropBatch cliffs={built.cliffs} />
 
-      {/* Unified Single-Draw-Call Road Network Ribbon */}
       {Boolean(networkRoadGeo.getAttribute("position")) && (
         <mesh geometry={networkRoadGeo} raycast={NOOP_RAYCAST} receiveShadow>
           <meshStandardMaterial
@@ -2120,7 +1626,6 @@ export function TerrainSystem({
         </mesh>
       )}
 
-      {/* Live @khr3/roads `roadFromPoints` Spline Spur Preview Ribbon + Waypoint Pylons */}
       {tool === "road" && spurPreview && Boolean(spurPreview.geo.getAttribute("position")) && (
         <mesh geometry={spurPreview.geo} raycast={NOOP_RAYCAST}>
           <meshBasicMaterial
@@ -2139,7 +1644,6 @@ export function TerrainSystem({
           </mesh>
         ))}
 
-      {/* Painted MUTCD Highway Y-Split Gore Chevron Wedges */}
       {Boolean(splitGoreGeo.getAttribute("position")) && (
         <mesh geometry={splitGoreGeo} raycast={NOOP_RAYCAST} receiveShadow>
           <meshStandardMaterial
@@ -2155,10 +1659,8 @@ export function TerrainSystem({
         </mesh>
       )}
 
-      {/* Composite 6-Part Highway Bifurcation / Split Guide Signs */}
       <HighwaySplitSigns signs={built.roadSigns} />
 
-      {/* Racetrack Start/Finish Gantry */}
       {startGantry && (
         <RacetrackStartGantry
           pos={startGantry.pos}
@@ -2167,7 +1669,6 @@ export function TerrainSystem({
         />
       )}
 
-      {/* Split-Grammar Procedural City Generator Footprint Preview */}
       {tool === "c12" && c12BuildMode === "city" && cityPreview && (
         <group position={cityPreview.pos} rotation={[0, cityPreview.rotY, 0]}>
           <mesh position={[0, STOREY_METRES * 1.5, 0]} raycast={NOOP_RAYCAST}>
@@ -2191,7 +1692,6 @@ export function TerrainSystem({
         </group>
       )}
 
-      {/* @khr3/c12 Settlement Tier Footprint Preview */}
       {tool === "c12" && c12BuildMode === "tier" && c12TierAnchor && (
         <group
           position={c12TierAnchor}
@@ -2209,7 +1709,6 @@ export function TerrainSystem({
         </group>
       )}
 
-      {/* @khr3/c12 Modular Socket Piece Snap Preview validated live by `canPlaceWithIndex` */}
       {tool === "c12" && c12BuildMode === "piece" && c12Candidate && c12GhostGeo && (
         <mesh
           geometry={c12GhostGeo}
@@ -2226,7 +1725,6 @@ export function TerrainSystem({
         </mesh>
       )}
 
-      {/* Interactive Road Spline Control Handles */}
       {tool === "road" &&
         built.roadNodes.map((node, idx) => {
           const y = built.sampleSeabedOrGround(node.x, node.z) + 4.5;
@@ -2260,7 +1758,6 @@ export function TerrainSystem({
           );
         })}
 
-      {/* Camera-Concentrated Grid-Snapped Radial Trochoidal Ocean + Shore-Parallel Surf */}
       {mode !== "highway" && (
         <CameraConcentratedOcean
           seed={seed}
@@ -2269,10 +1766,8 @@ export function TerrainSystem({
         />
       )}
 
-      {/* Flowing Monotonic Lake-to-Sea Alpine River Ribbon */}
       {built.river && <AlpineRiverMesh river={built.river} />}
 
-      {/* Perched Highland Glacial Lake (+76.0m) & Recessed Artesian Desert Oasis Lagoon (+16.5m) */}
       {built.inlandWaters.map((body) => (
         <InlandWaterMesh
           key={`${seed}-${body.id}`}
@@ -2282,13 +1777,10 @@ export function TerrainSystem({
         />
       ))}
 
-      {/* `@khr3/c12` Settlements & Socket-Authored Pieces */}
       <C12BatchRenderer batches={built.c12Batches} />
 
-      {/* SimCity-Style C12 Cyclotomic RCI Zoned Districts (Streets, Sidewalks, Residential, Commercial, Industrial GLBs) */}
-      <RciZoneRenderer network={built.rciNetwork} />
+      <RciZoneRenderer network={built.rciNetwork} exportGroupRef={rciExportGroupRef} />
 
-      {/* Live SimCity C12 Cyclotomic Drag-Box Street & Lot Preview */}
       {tool === "zone" && rciPreviewBox && (
         <RciZoneDragPreview
           box={rciPreviewBox.box}
@@ -2297,14 +1789,8 @@ export function TerrainSystem({
         />
       )}
 
-      {/* Koota-Tracked Dynamic Rapier Structural Debris Fragments from Destructive Craters */}
       {debrisList.map((frag) => (
         <DebrisRigidPiece key={frag.id} frag={frag} />
-      ))}
-
-      {/* Explicit User-Stamped Industrial Facilities */}
-      {built.zones.map((z) => (
-        <ZoneStructure key={z.id} zone={z} />
       ))}
     </group>
   );

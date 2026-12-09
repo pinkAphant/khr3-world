@@ -6,6 +6,12 @@ import {
   type PlacedPiece,
 } from "@khr3/c12";
 import type { DirtyGridRegion } from "./heightfield";
+import type {
+  PlannedRciNetwork,
+  RciColliderBox,
+  RciGlbPlacement,
+  RciLotOverlayDecal,
+} from "./rciZoning";
 import type { ValheimBrushMode } from "../types/protocol";
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -504,3 +510,312 @@ export function solveC12StructuralCollapse(params: {
 
   return { surviving, collapsed };
 }
+
+/* ── 4. Split-Grammar & SimCity RCI `.glb` Building Crater Destruction ─────── */
+
+export interface RciDebrisFragment {
+  id: string;
+  asset: string;
+  position: [number, number, number];
+  rotY: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  color: string;
+  linvel: [number, number, number];
+  angvel: [number, number, number];
+}
+
+export interface RciCraterDestructionResult {
+  surviving: PlannedRciNetwork;
+  collapsedFragments: RciDebrisFragment[];
+}
+
+function clipGroundSlabColliderAgainstCrater(
+  slab: RciColliderBox,
+  cr: { x: number; z: number; r: number },
+): RciColliderBox[] {
+  const c = Math.cos(slab.rotY);
+  const s = Math.sin(slab.rotY);
+  const dx = cr.x - slab.x;
+  const dz = cr.z - slab.z;
+  // Project crater center into slab local frame (X = longitudinal/width, Z = lateral/depth)
+  const lx = dx * c - dz * s;
+  const lz = dx * s + dz * c;
+  const holeR = cr.r * 0.96;
+
+  if (slab.hx >= slab.hz) {
+    if (Math.abs(lz) > slab.hz + holeR || Math.abs(lx) > slab.hx + holeR) {
+      return [slab];
+    }
+    const halfCut = Math.sqrt(
+      Math.max(0, (holeR + slab.hz * 0.35) * (holeR + slab.hz * 0.35) - lz * lz * 0.5),
+    );
+    const cutStart = lx - halfCut;
+    const cutEnd = lx + halfCut;
+    const out: RciColliderBox[] = [];
+    if (cutStart - -slab.hx >= 1.2) {
+      const a0 = -slab.hx;
+      const a1 = Math.min(slab.hx, cutStart);
+      const mid = (a0 + a1) * 0.5;
+      out.push({
+        ...slab,
+        x: slab.x + c * mid,
+        z: slab.z - s * mid,
+        hx: (a1 - a0) * 0.5,
+      });
+    }
+    if (slab.hx - cutEnd >= 1.2) {
+      const b0 = Math.max(-slab.hx, cutEnd);
+      const b1 = slab.hx;
+      const mid = (b0 + b1) * 0.5;
+      out.push({
+        ...slab,
+        x: slab.x + c * mid,
+        z: slab.z - s * mid,
+        hx: (b1 - b0) * 0.5,
+      });
+    }
+    return out;
+  } else {
+    if (Math.abs(lx) > slab.hx + holeR || Math.abs(lz) > slab.hz + holeR) {
+      return [slab];
+    }
+    const halfCut = Math.sqrt(
+      Math.max(0, (holeR + slab.hx * 0.35) * (holeR + slab.hx * 0.35) - lx * lx * 0.5),
+    );
+    const cutStart = lz - halfCut;
+    const cutEnd = lz + halfCut;
+    const out: RciColliderBox[] = [];
+    if (cutStart - -slab.hz >= 1.2) {
+      const a0 = -slab.hz;
+      const a1 = Math.min(slab.hz, cutStart);
+      const mid = (a0 + a1) * 0.5;
+      out.push({
+        ...slab,
+        x: slab.x + s * mid,
+        z: slab.z + c * mid,
+        hz: (a1 - a0) * 0.5,
+      });
+    }
+    if (slab.hz - cutEnd >= 1.2) {
+      const b0 = Math.max(-slab.hz, cutEnd);
+      const b1 = slab.hz;
+      const mid = (b0 + b1) * 0.5;
+      out.push({
+        ...slab,
+        x: slab.x + s * mid,
+        z: slab.z + c * mid,
+        hz: (b1 - b0) * 0.5,
+      });
+    }
+    return out;
+  }
+}
+
+function estimateFragmentHalfExtents(inst: RciGlbPlacement): [number, number, number, string] {
+  const a = inst.asset;
+  if (a.includes("floor_9x9")) return [2.4, 0.22, 2.4, "#8a9199"];
+  if (a.includes("floor_6x6")) return [1.8, 0.22, 1.8, "#8e969e"];
+  if (a.includes("curtain") || a.includes("glass")) return [1.35, 1.25, 0.22, "#6c8ea8"];
+  if (a.includes("wall") || a.includes("door")) return [1.35, 1.25, 0.24, "#b9a894"];
+  if (a.includes("roof")) return [1.35, 0.35, 1.35, "#5c646d"];
+  if (a.startsWith("R_") || a.startsWith("S_")) return [1.4, 0.16, 1.4, "#4b5158"];
+  if (inst.archetype === "industrial") return [1.4, 0.95, 1.2, "#8f7a66"];
+  if (inst.archetype === "commercial") return [1.25, 0.9, 1.1, "#7b8fa1"];
+  return [1.15, 0.85, 1.05, "#b39c82"];
+}
+
+/**
+ * Collapses entire multi-storey Split-Grammar & RCI `.glb` buildings (`buildingId`) whose
+ * footprint, wall colliders, or modules intersect any Koota crater blast (`cr.r * 1.04`),
+ * interval-clips continuous avenue ground-slab colliders so crater bowls stay physically open,
+ * and emits deterministic dynamic rigid-body debris fragments (`collapsedFragments`).
+ */
+export function solveRciCraterDestruction(
+  network: PlannedRciNetwork,
+  craters: ReadonlyArray<{ x: number; z: number; r: number; depth?: number }>,
+  maxFragments = 24,
+): RciCraterDestructionResult {
+  if (
+    craters.length === 0 ||
+    (network.instances.length === 0 &&
+      network.colliders.length === 0 &&
+      network.lotOverlays.length === 0)
+  ) {
+    return { surviving: network, collapsedFragments: [] };
+  }
+
+  const collapsedBuildingIds = new Set<string>();
+
+  const hitsAnyCrater = (wx: number, wz: number, padM: number): { x: number; z: number; r: number } | null => {
+    for (let i = 0; i < craters.length; i++) {
+      const cr = craters[i]!;
+      const reach = cr.r * 1.04 + padM;
+      const dx = wx - cr.x;
+      const dz = wz - cr.z;
+      if (dx * dx + dz * dz <= reach * reach) return cr;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < network.lotOverlays.length; i++) {
+    const ov = network.lotOverlays[i]!;
+    if (!ov.buildingId) continue;
+    const padR = Math.min(ov.widthM, ov.depthM) * 0.42;
+    if (hitsAnyCrater(ov.x, ov.z, padR)) {
+      collapsedBuildingIds.add(ov.buildingId);
+    }
+  }
+
+  for (let i = 0; i < network.colliders.length; i++) {
+    const col = network.colliders[i]!;
+    if (col.isGroundSlab || !col.buildingId || collapsedBuildingIds.has(col.buildingId)) continue;
+    const padR = Math.min(4.5, Math.hypot(col.hx, col.hz) * 0.75);
+    if (hitsAnyCrater(col.x, col.z, padR)) {
+      collapsedBuildingIds.add(col.buildingId);
+    }
+  }
+
+  for (let i = 0; i < network.instances.length; i++) {
+    const inst = network.instances[i]!;
+    if (!inst.buildingId || collapsedBuildingIds.has(inst.buildingId)) continue;
+    if (hitsAnyCrater(inst.x, inst.z, 1.45)) {
+      collapsedBuildingIds.add(inst.buildingId);
+    }
+  }
+
+  const survivingInstances: RciGlbPlacement[] = [];
+  const rawCollapsedInstances: Array<{
+    inst: RciGlbPlacement;
+    crater: { x: number; z: number; r: number };
+    idx: number;
+  }> = [];
+
+  const nearestCraterFor = (wx: number, wz: number): { x: number; z: number; r: number } => {
+    let best = craters[0]!;
+    let bestD2 = Infinity;
+    for (let i = 0; i < craters.length; i++) {
+      const cr = craters[i]!;
+      const d2 = (wx - cr.x) * (wx - cr.x) + (wz - cr.z) * (wz - cr.z);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = cr;
+      }
+    }
+    return best;
+  };
+
+  for (let i = 0; i < network.instances.length; i++) {
+    const inst = network.instances[i]!;
+    const isCollapsedBuilding = Boolean(inst.buildingId && collapsedBuildingIds.has(inst.buildingId));
+    const directCrater = !isCollapsedBuilding ? hitsAnyCrater(inst.x, inst.z, -0.06 * (craters[0]?.r ?? 0)) : null;
+
+    let hitStreetOrProp: { x: number; z: number; r: number } | null = directCrater;
+    if (!isCollapsedBuilding && !hitStreetOrProp) {
+      for (let c = 0; c < craters.length; c++) {
+        const cr = craters[c]!;
+        const rLim = cr.r * 0.94;
+        const dx = inst.x - cr.x;
+        const dz = inst.z - cr.z;
+        if (dx * dx + dz * dz <= rLim * rLim) {
+          hitStreetOrProp = cr;
+          break;
+        }
+      }
+    }
+
+    if (isCollapsedBuilding || hitStreetOrProp) {
+      rawCollapsedInstances.push({
+        inst,
+        crater: hitStreetOrProp ?? nearestCraterFor(inst.x, inst.z),
+        idx: i,
+      });
+    } else {
+      survivingInstances.push(inst);
+    }
+  }
+
+  let survivingColliders: RciColliderBox[] = [];
+  for (let i = 0; i < network.colliders.length; i++) {
+    const col = network.colliders[i]!;
+    if (col.isGroundSlab) {
+      let pieces: RciColliderBox[] = [col];
+      for (let c = 0; c < craters.length && pieces.length > 0; c++) {
+        const cr = craters[c]!;
+        const nextPieces: RciColliderBox[] = [];
+        for (let p = 0; p < pieces.length; p++) {
+          nextPieces.push(...clipGroundSlabColliderAgainstCrater(pieces[p]!, cr));
+        }
+        pieces = nextPieces;
+      }
+      survivingColliders.push(...pieces);
+      continue;
+    }
+
+    if (col.buildingId && collapsedBuildingIds.has(col.buildingId)) {
+      continue;
+    }
+    if (hitsAnyCrater(col.x, col.z, 0.5)) {
+      continue;
+    }
+    survivingColliders.push(col);
+  }
+
+  const survivingOverlays: RciLotOverlayDecal[] = [];
+  for (let i = 0; i < network.lotOverlays.length; i++) {
+    const ov = network.lotOverlays[i]!;
+    if (ov.buildingId && collapsedBuildingIds.has(ov.buildingId)) continue;
+    if (hitsAnyCrater(ov.x, ov.z, 0)) continue;
+    survivingOverlays.push(ov);
+  }
+
+  // Downsample structural collapsed instances deterministically so Koota spawns crisp, performant dynamic debris
+  const structuralCandidates = rawCollapsedInstances.filter(
+    ({ inst }) => !inst.asset.startsWith("S_") && !inst.asset.includes("column_3m"),
+  );
+  const pool = structuralCandidates.length > 0 ? structuralCandidates : rawCollapsedInstances;
+  const stride = Math.max(1, Math.ceil(pool.length / Math.max(1, maxFragments)));
+  const collapsedFragments: RciDebrisFragment[] = [];
+
+  for (let p = 0; p < pool.length && collapsedFragments.length < maxFragments; p += stride) {
+    const { inst, crater, idx } = pool[p]!;
+    const dx = inst.x - crater.x;
+    const dz = inst.z - crater.z;
+    const dXZ = Math.hypot(dx, dz);
+    const dirX = dXZ > 0.08 ? dx / dXZ : Math.cos(idx * 2.399);
+    const dirZ = dXZ > 0.08 ? dz / dXZ : Math.sin(idx * 2.399);
+    const proximity = Math.max(0.15, 1.0 - dXZ / Math.max(1, crater.r * 1.8));
+    const speedOut = 3.6 + proximity * 11.5;
+    const speedUp = 3.2 + proximity * 8.8 + Math.min(4.0, Math.max(0, inst.y - 3.0) * 0.18);
+    const spin = 2.4 + proximity * 2.0;
+    const [hx, hy, hz, color] = estimateFragmentHalfExtents(inst);
+
+    collapsedFragments.push({
+      id: `rci-debris-${idx}-${Math.round(inst.x * 10)}_${Math.round(inst.y * 10)}`,
+      asset: inst.asset,
+      position: [inst.x, inst.y + Math.max(0.45, hy), inst.z],
+      rotY: inst.rotY,
+      hx,
+      hy,
+      hz,
+      color,
+      linvel: [dirX * speedOut, speedUp, dirZ * speedOut],
+      angvel: [
+        -dirZ * spin + Math.sin(idx * 1.7) * 0.9,
+        Math.cos(idx * 2.9) * 1.5,
+        dirX * spin + Math.cos(idx * 2.1) * 0.9,
+      ],
+    });
+  }
+
+  return {
+    surviving: {
+      instances: survivingInstances,
+      colliders: survivingColliders,
+      lotOverlays: survivingOverlays,
+    },
+    collapsedFragments,
+  };
+}
+

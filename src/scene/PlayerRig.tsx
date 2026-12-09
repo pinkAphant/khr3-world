@@ -1333,9 +1333,10 @@ export function PlayerRig({
     }
 
     if (st.mode === "highway") {
+      const currentCx = Math.round(activePos.x / CHUNK_SIZE);
       const currentCz = Math.floor(activePos.z / CHUNK_SIZE);
-      if (currentCz !== st.activeChunkZ) {
-        st.setActiveChunkZ(currentCz);
+      if (currentCx !== st.activeChunkX || currentCz !== st.activeChunkZ) {
+        st.setActiveChunkXZ(currentCx, currentCz);
       }
     }
 

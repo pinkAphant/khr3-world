@@ -22,7 +22,7 @@ export const RCI_ARCHETYPE_HEX: Record<RciArchetype, string> = {
   industrial: "#eab308",
 };
 
-interface BakedRciGlbTemplate {
+export interface BakedRciGlbTemplate {
   readonly asset: string;
   readonly opaqueGeo: THREE.BufferGeometry | null;
   readonly opaqueMat: THREE.MeshStandardMaterial | null;
@@ -35,6 +35,10 @@ interface BakedRciGlbTemplate {
 const _glbLoader = new GLTFLoader();
 const _templateCache = new Map<string, BakedRciGlbTemplate>();
 const _inflightPromises = new Map<string, Promise<BakedRciGlbTemplate | null>>();
+
+export function getCachedRciGlbTemplate(asset: string): BakedRciGlbTemplate | undefined {
+  return _templateCache.get(asset);
+}
 
 function sanitizeAndBakeChildGeometry(
   mesh: THREE.Mesh,
@@ -314,7 +318,13 @@ function RciLotGroundPads({ network }: { network: PlannedRciNetwork }) {
  * Batches every unique `/assets/glb/*.glb` across all zoned Residential, Commercial, and Industrial
  * neighborhoods into 1-3 instanced draw calls regardless of district count.
  */
-export function RciZoneRenderer({ network }: { network: PlannedRciNetwork }) {
+export function RciZoneRenderer({
+  network,
+  exportGroupRef,
+}: {
+  network: PlannedRciNetwork;
+  exportGroupRef?: React.RefObject<THREE.Group | null>;
+}) {
   const [loadRevision, setLoadRevision] = useState(0);
   const { invalidate } = useThree();
 
@@ -379,7 +389,7 @@ export function RciZoneRenderer({ network }: { network: PlannedRciNetwork }) {
   }
 
   return (
-    <group name="SimCityRciDistricts">
+    <group ref={exportGroupRef} name="SimCityRciDistricts">
       <RciLotGroundPads network={network} />
 
       {activeBatches.map(({ asset, template, placements, isGroundSlab }) => (
