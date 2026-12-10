@@ -432,7 +432,6 @@ export function TerrainSystem({
   const reticleAimEnabled = useEditorStore((s) => s.reticleAimEnabled);
   const colliderVersion = useEditorStore((s) => s.colliderVersion);
   const exportGlbNonce = useEditorStore((s) => s.exportGlbNonce);
-  const liveDebrisActive = useEditorStore((s) => s.liveDebrisActive);
   const setLiveDebrisActive = useEditorStore((s) => s.setLiveDebrisActive);
   const pushOp = useEditorStore((s) => s.pushOp);
   const bumpCollider = useEditorStore((s) => s.bumpCollider);
@@ -1463,8 +1462,9 @@ export function TerrainSystem({
   }, [built.roadHalfWidth, executeToolAtPoint, pushOp, setSpurPointCount, spurPoints]);
 
   useFrame((state) => {
+    const st = useEditorStore.getState();
     const now = state.clock.elapsedTime;
-    if (liveDebrisActive && tool !== "play" && now - lastDebrisSleepCheckRef.current >= 0.45) {
+    if (st.liveDebrisActive && st.tool !== "play" && now - lastDebrisSleepCheckRef.current >= 0.45) {
       lastDebrisSleepCheckRef.current = now;
       if (performance.now() - debrisWakeTimestampRef.current > 650) {
         let anyAwake = false;
@@ -1474,12 +1474,12 @@ export function TerrainSystem({
           }
         });
         if (!anyAwake) {
-          setLiveDebrisActive(false);
+          st.setLiveDebrisActive(false);
         }
       }
     }
 
-    if (tool === "play" || !reticleAimEnabled) return;
+    if (st.tool === "play" || !st.reticleAimEnabled) return;
     if (now - lastReticleRayTimeRef.current < 0.055) return;
     lastReticleRayTimeRef.current = now;
 

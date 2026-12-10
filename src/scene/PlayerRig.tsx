@@ -19,6 +19,7 @@ import {
 import { useCustomGravity } from "@pinkaphant/ecctrl/gravity";
 import type { Entity } from "koota";
 import { useQuery } from "koota/react";
+import { damp3, dampAngle } from "maath/easing";
 import {
   clampCameraOutsidePlanetoids,
   evaluateSafePlanarCameraFloor,
@@ -40,6 +41,7 @@ import {
 } from "../core/mathCar";
 import { getPlanetoidSpecs } from "../core/planetoids";
 import { evaluateWaveDisplacement, stepWatercraftHydrodynamics } from "../core/water";
+import { publishQuantizedPose } from "../net/posePublish";
 import {
   PeerMeta,
   PeerPose,
@@ -350,22 +352,40 @@ function PersistentCustomKhrVehicle({
   );
 }
 
+const _peerTarget = new THREE.Vector3();
+/** maath omega is 2/smoothTime. 0.14 matches the old exp(-14*dt) rate. */
+const PEER_SMOOTH_S = 0.14;
+const PEER_SNAP_M2 = 40 * 40;
+
 function RemotePeerAvatar({ entity }: { entity: Entity }) {
   const groupRef = useRef<THREE.Group>(null);
   const entityRef = useRef<Entity>(entity);
   entityRef.current = entity;
+  const posRef = useRef(new THREE.Vector3());
+  const yawRef = useRef({ ry: 0 });
+  const primedRef = useRef(false);
   const meta = entity.get(PeerMeta);
 
   useFrame((_, dt) => {
     const pose = entityRef.current.get(PeerPose);
-    if (!pose || !groupRef.current) return;
-    const lerp = 1 - Math.exp(-14 * dt);
-    pose.x += (pose.tx - pose.x) * lerp;
-    pose.y += (pose.ty - pose.y) * lerp;
-    pose.z += (pose.tz - pose.z) * lerp;
-    pose.ry += (pose.try - pose.ry) * lerp;
-    groupRef.current.position.set(pose.x, pose.y, pose.z);
-    groupRef.current.rotation.y = pose.ry;
+    const group = groupRef.current;
+    if (!pose || !group) return;
+    const frameDt = Math.min(dt, 0.05);
+    _peerTarget.set(pose.tx, pose.ty, pose.tz);
+    const pos = posRef.current;
+    const yaw = yawRef.current;
+    if (!primedRef.current || pos.distanceToSquared(_peerTarget) > PEER_SNAP_M2) {
+      primedRef.current = true;
+      pos.copy(_peerTarget);
+      yaw.ry = pose.try;
+      delete (pos as { __damp?: unknown }).__damp;
+      delete (yaw as { __damp?: unknown }).__damp;
+    } else {
+      damp3(pos, _peerTarget, PEER_SMOOTH_S, frameDt);
+      dampAngle(yaw, "ry", pose.try, PEER_SMOOTH_S, frameDt);
+    }
+    group.position.copy(pos);
+    group.rotation.y = yaw.ry;
   });
 
   return (
@@ -439,6 +459,7 @@ export function PlayerRig({
   const lastActiveUpRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1, 0));
   const portalCooldownRef = useRef(0);
   const lastNetSendRef = useRef(0);
+  const lastSentPoseRef = useRef({ x: Number.NaN, y: Number.NaN, z: Number.NaN, yaw: Number.NaN });
   const initializedCamRef = useRef(false);
 
   // Cached telemetry values to prevent redundant DOM text writes
@@ -871,25 +892,26 @@ export function PlayerRig({
     const frameDt = Math.min(dt, 0.05);
 
     if (st.tool !== "play") {
-      if (now - lastNetSendRef.current > 100) {
-        lastNetSendRef.current = now;
-        netRef.current.sendPose(
-          [
-            Number((cam.position.x * 0.25).toFixed(2)),
-            6,
-            Number((cam.position.z * 0.25).toFixed(2)),
-          ],
-          Number(cam.rotation.y.toFixed(2)),
-        );
-      }
+      publishQuantizedPose(
+        now,
+        lastNetSendRef,
+        lastSentPoseRef.current,
+        100,
+        cam.position.x * 0.25,
+        6,
+        cam.position.z * 0.25,
+        cam.rotation.y,
+        netRef.current.sendPose,
+      );
       return;
     }
 
     const rWorld = rapierWorldRef.current;
     const rRay = rapierRayRef.current;
     const rModule = rapierRef.current;
-    const simDt = frameDt > 0 ? frameDt : rWorld.timestep || 1 / 60;
-    physicsClockRef.current += simDt;
+    // TimestepPresync writes world.timestep before this callback. Impulses use that, not the render delta.
+    const simDt = rWorld.timestep;
+    if (simDt > 0) physicsClockRef.current += simDt;
 
     const k = keysRef.current;
     const { applyGravityField, gravityField } = useCustomGravity.getState();
@@ -915,7 +937,7 @@ export function PlayerRig({
 
       if (entry.silo === "marina") {
         const rb = entry.getBody();
-        if (!rb || !rb.isValid() || !(rb.mass() > 25)) continue;
+        if (!rb || !rb.isValid() || !(rb.mass() > 25) || !(simDt > 0)) continue;
 
         if (st.mode === "planet") {
           applyGravityField(rb, simDt);
@@ -1353,17 +1375,17 @@ export function PlayerRig({
       initializedCamRef.current = false;
     }
 
-    if (now - lastNetSendRef.current > 50) {
-      lastNetSendRef.current = now;
-      netRef.current.sendPose(
-        [
-          Number(activePos.x.toFixed(2)),
-          Number(activePos.y.toFixed(2)),
-          Number(activePos.z.toFixed(2)),
-        ],
-        Number(cam.rotation.y.toFixed(2)),
-      );
-    }
+    publishQuantizedPose(
+      now,
+      lastNetSendRef,
+      lastSentPoseRef.current,
+      50,
+      activePos.x,
+      activePos.y,
+      activePos.z,
+      cam.rotation.y,
+      netRef.current.sendPose,
+    );
   });
 
   const modeSeedKey = `${mode}-${seed}-${spawnPoint[0].toFixed(0)}-${spawnPoint[2].toFixed(0)}`;
