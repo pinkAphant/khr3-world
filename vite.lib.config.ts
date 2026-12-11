@@ -9,7 +9,6 @@ const packages = [
   "@khr3/core",
   "@khr3/roads",
   "@pinkaphant/ecctrl",
-  "@pinkaphant/kolmo",
   "@react-three/fiber",
   "@react-three/rapier",
   "koota",

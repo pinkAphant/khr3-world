@@ -46,12 +46,8 @@
 
 ## 3. Dependency DAG Guardrail (`@khr3/world` vs `@pinkaphant/kolmo`)
 
-Watch the package graph direction before publishing `@khr3/world@0.3.0`:
-- `@pinkaphant/kolmo@0.25.8` lists `@khr3/world` in `devDependencies` and `templates/longline/package.json` depends on `@khr3/world`.
-- `KolmoGrove` depends on **both** `@pinkaphant/kolmo` and `@khr3/world`.
-- In `@khr3/world`:
-  - `src/core/kolmoSilos.ts`, `src/core/ecctrlPresets.ts`, `src/core/kolmogorov.ts`, `src/core/roadNetwork.ts`, `src/core/water.ts`, `src/core/planetoids.ts`, `src/core/heightfield.ts`, and `src/core/mathCar.ts` depend **only** on `three`, `@khr3/core`, `@khr3/roads`, `@khr3/c12`, and `@pinkaphant/ecctrl` types (**zero** runtime import from `@pinkaphant/kolmo`).
-  - Only `src/core/siloLoader.ts` imports `bakeGateAssetGlb` from `@pinkaphant/kolmo/gate` (marked `optional: true` in `peerDependenciesMeta` and externalized in `vite.lib.config.ts`). If you want `@pinkaphant/kolmo` core to import `@khr3/world` directly without any peer cycle, either keep `siloLoader.ts` as a separate `./loader` subpath export or pass `fallbackGateNormalizer` via DI.
+`@khr3/world` does not depend on `@pinkaphant/kolmo` in any form (no dependency, peer, devDependency or build external). Kolmo is the top layer: it may consume `@khr3/world`, never the reverse.
+- `src/core/siloLoader.ts` normalizes `.glb` files through `@khr3/core/gate` (`inspectAndNormalizeSiAsset`, `bakeExplicitSiTransform`, `validateSiScene`).
 
 ---
 
