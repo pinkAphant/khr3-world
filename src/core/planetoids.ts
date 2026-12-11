@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { childSeed, mulberry32, seedFrom } from "@khr3/roads";
-import { gradNoise2D, sharpRidged2 } from "./kolmogorov";
+import { gradNoise2D, sharpRidged2 } from "./topologies/noise";
 
 export interface PlanetoidSpec {
   id: string;

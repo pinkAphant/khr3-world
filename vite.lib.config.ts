@@ -25,12 +25,16 @@ export default defineConfig({
     emptyOutDir: false,
     sourcemap: true,
     lib: {
-      entry: path.resolve(root, "src/index.ts"),
+      entry: {
+        index: path.resolve(root, "src/index.ts"),
+        terrain: path.resolve(root, "src/terrain.ts"),
+      },
       formats: ["es"],
-      fileName: () => "index.js",
+      fileName: (_format, name) => `${name}.js`,
     },
     rolldownOptions: {
       external: (id) => packages.some((name) => id === name || id.startsWith(`${name}/`)),
+      output: { chunkFileNames: "chunks/[name]-[hash].js" },
     },
   },
 });

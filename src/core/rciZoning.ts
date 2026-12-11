@@ -9,6 +9,9 @@ import {
 import { childSeed, mulberry32 } from "@khr3/roads";
 import type { RciArchetype, RciStyleFilter } from "../types/protocol";
 import { compileSplitGrammarBuilding } from "./cityGenerator";
+import { getC12CyclotomicBasis, type C12CyclotomicBasis } from "./c12Basis";
+
+export { getC12CyclotomicBasis, type C12CyclotomicBasis };
 
 export const RCI_CELL_METRES = SIDE_METRES; // 3.0 m exact @khr3/c12 module
 export const RCI_STREET_METRES = SIDE_METRES * 2; // 6.0 m 2-lane C12 street tile
@@ -16,16 +19,6 @@ export const RCI_MIN_CELLS = 8; // 24 m minimum zoned lot span (6m street + 3m s
 export const RCI_DEFAULT_TAP_CELLS = 12; // 36 m × 36 m single-click / reticle stamp block
 export const RCI_MAX_CELLS = 32; // 96 m × 96 m single drag span
 
-export interface C12CyclotomicBasis {
-  readonly yawStep: number;
-  readonly yawRad: number;
-  /** Exact @khr3/c12 local +X (`yawLeft`) unit vector `(cos θ, -sin θ)` */
-  readonly ux: number;
-  readonly uz: number;
-  /** Exact @khr3/c12 local +Z (`yawForward`) unit vector `(sin θ, cos θ)` */
-  readonly vx: number;
-  readonly vz: number;
-}
 
 export interface SnappedRciZoneBox {
   readonly cx: number;
@@ -111,19 +104,6 @@ export interface RciPreviewCell {
 }
 
 /** Evaluates the exact `@khr3/c12` `SO(3)` 12-yaw cyclotomic 2D basis for `yawStep` (`0..11`). */
-export function getC12CyclotomicBasis(rawYawStep: number): C12CyclotomicBasis {
-  const yawStep = wrapYaw(Math.round(rawYawStep));
-  const c = toFloat(yawCos(yawStep));
-  const s = toFloat(yawSin(yawStep));
-  return {
-    yawStep,
-    yawRad: yawRadians(yawStep),
-    ux: c,
-    uz: -s,
-    vx: s,
-    vz: c,
-  };
-}
 
 /**
  * Finds the nearest `@khr3/c12` 30° cyclotomic `yawStep` (`0..11`) aligned with a nearby road tangent `(tx, tz)`.

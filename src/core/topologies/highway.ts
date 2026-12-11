@@ -5,7 +5,7 @@ import {
   evaluateForeverSectorGate,
   FOREVER_SECTOR_LEN,
 } from "../roadNetwork";
-import { getC12CyclotomicBasis } from "../rciZoning";
+import { getC12CyclotomicBasis } from "../c12Basis";
 import type { LotPadOBB, MultiRoadSpatialIndex, NearestRoadHit } from "../spatialIndex";
 import {
   erodedAlpineMassif,

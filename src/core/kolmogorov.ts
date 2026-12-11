@@ -107,10 +107,32 @@ import {
 } from "./topologies/c12";
 
 export type { RoadSamplePoint, RoadSignInstance, RoadSplitGoreSpec } from "./roadNetwork";
+import {
+  CHUNK_SEGMENTS,
+  CHUNK_SIZE,
+  CHUNK_VERTS,
+  closedRoadFromPoints,
+  evaluateWildLandFast,
+  generateDefaultRoadNodes,
+  sanitizeSeed,
+  WATER_LEVEL,
+  type CausewaySpan,
+  type ClutterInstance,
+  type InlandWaterBody,
+  type RoadNode2D,
+  type TerrainChunkBuilt,
+} from "./terrainField";
 export {
   C12_ROAD_HALF_WIDTH,
+  CHUNK_SEGMENTS,
+  CHUNK_SIZE,
+  CHUNK_VERTS,
+  closedRoadFromPoints,
+  createHighwayWindowRoad,
   evaluateInfiniteHighwayX,
   evaluateInfiniteHighwayY,
+  evaluateWildLand,
+  generateDefaultRoadNodes,
   gradNoise2D,
   ISLAND_CAMERA_PRESETS,
   ISLAND_CHUNK_SEGMENTS,
@@ -118,37 +140,22 @@ export {
   ISLAND_DIAMETER,
   LAKE_WATER_LEVEL,
   OASIS_WATER_LEVEL,
+  randomSeed,
+  sanitizeSeed,
   sharpRidged2,
   TRACK_HALF_WIDTH,
-};
-export type { GradSample, IslandFocusId };
+  WATER_LEVEL,
+} from "./terrainField";
+export type {
+  CausewaySpan,
+  ClutterInstance,
+  GradSample,
+  InlandWaterBody,
+  IslandFocusId,
+  RoadNode2D,
+  TerrainChunkBuilt,
+} from "./terrainField";
 
-export const CHUNK_SIZE = 320;
-export const CHUNK_SEGMENTS = 64; // 5.0m exact SI grid step
-export const CHUNK_VERTS = CHUNK_SEGMENTS + 1;
-export const WATER_LEVEL = 0.0;
-
-const SEED_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-export function sanitizeSeed(raw: string): string {
-  return raw
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 8);
-}
-
-export function randomSeed(): string {
-  let out = "";
-  const buf = new Uint32Array(8);
-  crypto.getRandomValues(buf);
-  for (let i = 0; i < 8; i++) out += SEED_ALPHABET[buf[i]! % SEED_ALPHABET.length];
-  return out;
-}
-
-export interface RoadNode2D {
-  x: number;
-  z: number;
-}
 
 export interface ZonePlacement {
   id: string;
@@ -158,56 +165,6 @@ export interface ZonePlacement {
   z: number;
   rot: number;
   r: number;
-}
-
-export interface ClutterInstance {
-  x: number;
-  y: number;
-  z: number;
-  scale: number;
-  rotY: number;
-  tint: number;
-}
-
-export interface InlandWaterBody {
-  id: string;
-  centerX: number;
-  centerZ: number;
-  spanX: number;
-  spanZ: number;
-  rx: number;
-  rz: number;
-  levelY: number;
-  segments: number;
-  style: "lake" | "oasis";
-}
-
-export interface TerrainChunkBuilt {
-  key: string;
-  cx: number;
-  cz: number;
-  size: number;
-  segments: number;
-  centerX: number;
-  centerZ: number;
-  /** Row-major `(segments + 1)^2` heights for `createHeightfieldGeometry(..., "row-major")` */
-  heights: Float32Array;
-  /** Column-major `(segments + 1)^2` heights for `@khr3/core` `<KhrHeightfield>` */
-  rapierHeights: Float32Array;
-  /** Seamless cross-chunk central-difference normals `(segments + 1)^2 * 3` */
-  normals: Float32Array;
-  roadMask: Float32Array;
-  /** Per-vertex hydrological & geological splat weights `[desert, oasis, lake, snow]` */
-  biomeData: Float32Array;
-  /** Per-vertex crater scorch weight `[0..1]` (`aScorch`) */
-  scorch: Float32Array;
-}
-
-export interface CausewaySpan {
-  startZ: number;
-  endZ: number;
-  deckY: number;
-  halfWidth: number;
 }
 
 export interface BuiltWorld {
@@ -247,54 +204,6 @@ const _roadHitScratch: NearestRoadHit = {
   rawDist: Infinity,
   halfWidth: C12_ROAD_HALF_WIDTH,
 };
-
-function evaluateWildLandFast(bank: SeedBank, mode: MapTopology, x: number, z: number): number {
-  if (mode === "island") return evaluateIslandGeologyFast(bank, x, z, _islandOut).h;
-  if (mode === "highway") return evaluateHighwayWildLandFast(bank, x, z);
-  if (mode === "racetrack") return evaluateRacetrackWildLandFast(bank, x, z);
-  return evaluateC12WildLandFast(bank, x, z);
-}
-
-/** Evaluates geological height at `(x, z)` in SI metres (`WATER_LEVEL = 0`). */
-export function evaluateWildLand(seedInt: number, mode: MapTopology, x: number, z: number): number {
-  return evaluateWildLandFast(getSeedBank(seedInt), mode, x, z);
-}
-
-/** Pluggable `RoadLike` adapter over the endless Forever Road trunk curve over `[zMin, zMax]`. */
-export function createHighwayWindowRoad(
-  seedInt: number,
-  zMin: number,
-  zMax: number,
-  step = 3.5,
-): Road {
-  const pts: V3[] = [];
-  const zStart = Math.floor(zMin / 32) * 32;
-  const zEnd = Math.ceil(zMax / 32) * 32;
-  for (let z = zStart; z <= zEnd; z += 32) {
-    pts.push([evaluateInfiniteHighwayX(seedInt, z), evaluateInfiniteHighwayY(seedInt, z), z]);
-  }
-  return roadFromPoints(pts, C12_ROAD_HALF_WIDTH, step);
-}
-
-/** Builds a smooth C2 periodic closed `RoadLike` loop (and `@khr3/roads` `Road`-compatible shape). */
-export function closedRoadFromPoints(points: readonly V3[], halfWidth: number, step = 3.0): Road {
-  const periodic = createPeriodicSplineRoad(points, halfWidth);
-  const densePts: V3[] = [];
-  const n = Math.max(8, Math.ceil(periodic.length / Math.max(2.0, step * 2)));
-  for (let i = 0; i <= n; i++) {
-    const s = i === n ? 0 : (i / n) * periodic.length;
-    const p = periodic.at(s).pos;
-    densePts.push([p[0], p[1], p[2]]);
-  }
-  return roadFromPoints(densePts, halfWidth, step);
-}
-
-export function generateDefaultRoadNodes(seedInt: number, mode: MapTopology): RoadNode2D[] {
-  if (mode === "island") return generateIslandRingNodes2D(seedInt);
-  if (mode === "racetrack") return generateRacetrackRoadNodes(seedInt);
-  if (mode === "c12") return generateC12RoadNodes();
-  return [];
-}
 
 function appendBuildingPad(pads: LotPadOBB[], b: Building) {
   const f = poseToFloat(b.pose);
