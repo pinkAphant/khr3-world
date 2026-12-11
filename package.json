@@ -1,7 +1,7 @@
 {
   "name": "@khr3/world",
-  "version": "0.2.1",
-  "description": "KHR3 Flat or Custom Gravity World — Landscape Biomes, Roads, HD Terrain, KHR-GT380 Coupe & Water for Three.js / PMNDRS / R3F / Ecctrl",
+  "version": "0.3.0",
+  "description": "KHR3 Flat or Custom Gravity World \u2014 Landscape Biomes, Roads, HD Terrain, KHR-GT380 Coupe & Water for Three.js / PMNDRS / R3F / Ecctrl",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -16,6 +16,14 @@
       "types": "./dist/terrain.d.ts",
       "import": "./dist/terrain.js"
     },
+    "./water": {
+      "types": "./dist/water.d.ts",
+      "import": "./dist/water.js"
+    },
+    "./water/react": {
+      "types": "./dist/water-react.d.ts",
+      "import": "./dist/water-react.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -24,6 +32,10 @@
     "dist/chunks/**",
     "dist/terrain.js.map",
     "dist/terrain.js",
+    "dist/water.js",
+    "dist/water.js.map",
+    "dist/water-react.js",
+    "dist/water-react.js.map",
     "dist/**/*.d.ts",
     "docs",
     "LICENSE",

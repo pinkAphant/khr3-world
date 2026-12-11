@@ -28,6 +28,8 @@ export default defineConfig({
       entry: {
         index: path.resolve(root, "src/index.ts"),
         terrain: path.resolve(root, "src/terrain.ts"),
+        water: path.resolve(root, "src/water.ts"),
+        "water-react": path.resolve(root, "src/water-react.ts"),
       },
       formats: ["es"],
       fileName: (_format, name) => `${name}.js`,
