@@ -1,5 +1,21 @@
 import * as THREE from "three";
-import type { RapierRigidBody } from "@react-three/rapier";
+
+interface WaterVec3 { readonly x: number; readonly y: number; readonly z: number }
+interface WaterQuat { readonly x: number; readonly y: number; readonly z: number; readonly w: number }
+
+/** The slice of a Rapier `RigidBody` the hydrodynamics steps use; a Rapier body satisfies it as-is. */
+export interface WaterRigidBody {
+  isValid(): boolean;
+  mass(): number;
+  translation(): WaterVec3;
+  rotation(): WaterQuat;
+  linvel(): WaterVec3;
+  angvel(): WaterVec3;
+  setAngvel(v: WaterVec3, wakeUp: boolean): void;
+  applyImpulse(impulse: WaterVec3, wakeUp: boolean): void;
+  applyImpulseAtPoint(impulse: WaterVec3, point: WaterVec3, wakeUp: boolean): void;
+  applyTorqueImpulse(torque: WaterVec3, wakeUp: boolean): void;
+}
 
 /**
  * 4-Cascade Analytical Trochoidal / Gerstner Wave Spectrum (SI Metres, Deep-Water Dispersion w = sqrt(g * k)).
@@ -133,7 +149,7 @@ export function sampleSubmersionDepth(
 }
 
 export interface BuoyantProxy {
-  body: RapierRigidBody;
+  body: WaterRigidBody;
   volumeM3: number;
   halfHeightM: number;
 }
@@ -214,7 +230,7 @@ export interface WatercraftControlInput {
  * - Submersion-gated stern outboard propeller thrust & rudder yaw vectoring (`[0, 1]` prop disk submersion)
  */
 export function stepWatercraftHydrodynamics(
-  body: RapierRigidBody,
+  body: WaterRigidBody,
   input: WatercraftControlInput,
   gravityField: (pos: THREE.Vector3) => THREE.Vector3,
   surface: WaterSurfaceSpec,

@@ -285,3 +285,5 @@ export type {
   MapOp,
   NetMessage,
 } from "./types/protocol";
+
+export { KhrHeightfield, type KhrHeightfieldProps } from "./scene/KhrHeightfield";

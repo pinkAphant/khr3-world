@@ -1,7 +1,7 @@
 {
   "name": "@khr3/world",
-  "version": "0.3.1",
-  "description": "KHR3 Flat or Custom Gravity World \u2014 Landscape Biomes, Roads, HD Terrain, KHR-GT380 Coupe & Water for Three.js / PMNDRS / R3F / Ecctrl",
+  "version": "0.4.0",
+  "description": "KHR3 Flat or Custom Gravity World — Landscape Biomes, Roads, HD Terrain, KHR-GT380 Coupe & Water for Three.js / PMNDRS / R3F / Ecctrl",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

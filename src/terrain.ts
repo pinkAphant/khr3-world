@@ -25,4 +25,3 @@ export {
 } from "./core/topologies/highway";
 export { evaluateRacetrackWildLandFast, generateRacetrackRoadNodes } from "./core/topologies/racetrack";
 export { evaluateC12WildLandFast, generateC12RoadNodes } from "./core/topologies/c12";
-export { KhrHeightfield } from "./scene/KhrHeightfield";
