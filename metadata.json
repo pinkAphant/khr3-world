@@ -1,0 +1,5 @@
+{
+  "name": "KHR3 Kolmogorov World Editor",
+  "description": "Deterministic 3D procedural island and highway map editor with road spline grading, KHR3-C12 subterranean portals and settlements, Rapier WASM heightfields, Ecctrl physics playtest, and 1-8 player real-time co-op sync.",
+  "requestFramePermissions": []
+}
